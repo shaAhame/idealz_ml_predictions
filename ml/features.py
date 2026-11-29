@@ -24,6 +24,10 @@ CATEGORICAL_FEATURES: list[str] = list(SERIES_KEYS)
 CALENDAR_FEATURES: list[str] = [
     "dow", "dom", "month", "week_of_year", "day_of_year", "is_weekend", "is_month_start", "is_month_end",
 ]
+# Time-of-year features. With less than ~2 years of history every value of these
+# occurs in only ONE past year, so the model memorises one-off events of that year
+# (a missing week, a closure) and repeats them a year later. Off by default.
+YEARLY_FEATURES: tuple[str, ...] = ("month", "week_of_year", "day_of_year")
 HOLIDAY_FEATURES: list[str] = ["is_holiday", "holiday_tomorrow", "holiday_yesterday"]
 
 
@@ -34,6 +38,10 @@ class FeatureConfig:
     rolling_windows: tuple[int, ...] = (7, 14, 28)
     holiday_country: str | None = "LK"
     weekend_days: tuple[int, ...] = (5, 6)  # Sat, Sun (Monday=0)
+    # True only for models saved before this option existed (their configs lack the
+    # key and from_dict falls back to this default, so they keep loading unchanged).
+    # New training passes Settings.yearly_features (default False).
+    yearly_calendar: bool = True
     extra: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -50,7 +58,7 @@ class FeatureConfig:
         for w in self.rolling_windows:
             cols += [f"roll_mean_{w}", f"roll_std_{w}"]
         cols += ["same_dow_mean_4w", "zero_share_28"]
-        cols += CALENDAR_FEATURES
+        cols += [c for c in CALENDAR_FEATURES if self.yearly_calendar or c not in YEARLY_FEATURES]
         if self.holiday_country:
             cols += HOLIDAY_FEATURES
         return cols

@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     interval_low: float = Field(default=0.10, gt=0, lt=0.5)   # 80% forecast range
     interval_high: float = Field(default=0.90, gt=0.5, lt=1)
     training_lookback_days: int | None = Field(default=None, ge=90)  # None = use all history
+    # month / week-of-year / day-of-year features: only worth it with 2+ full years of
+    # history; with one year they copy last year's one-off gaps into this year's forecast.
+    yearly_features: bool = False
     holiday_country: str | None = "LK"  # python-holidays code; "" disables holiday features
     random_seed: int = 42
 

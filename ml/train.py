@@ -174,6 +174,26 @@ def _horizon_bucket(step: pd.Series) -> pd.Series:
     return ((step - 1) // 7 * 7 + 1).astype(int).astype(str) + "-" + ((step - 1) // 7 * 7 + 7).astype(int).astype(str)
 
 
+def no_sale_ranges(panel: pd.DataFrame) -> list[str]:
+    """Date ranges on which no shop sold anything (zero-filled days in the panel).
+
+    Such days are usually sales that were never entered, not real closures, and the
+    model learns them as "sales drop to zero here". Logged on every training run.
+    """
+    totals = panel.groupby("sale_date")["y"].sum()
+    days = sorted(totals.index[totals <= 0])
+    out: list[str] = []
+    i = 0
+    while i < len(days):
+        j = i
+        while j + 1 < len(days) and days[j + 1] - days[j] == pd.Timedelta(days=1):
+            j += 1
+        a, b = days[i].date(), days[j].date()
+        out.append(str(a) if a == b else f"{a}..{b} ({(b - a).days + 1} days)")
+        i = j + 1
+    return out
+
+
 def run_training(
     settings: Settings,
     *,
@@ -185,7 +205,8 @@ def run_training(
     t0 = time.monotonic()
     target = settings.target_metric
     cutoff = settings.cutoff_date(as_of)
-    cfg = FeatureConfig(target=target, holiday_country=settings.holiday_country)
+    cfg = FeatureConfig(target=target, holiday_country=settings.holiday_country,
+                        yearly_calendar=settings.yearly_features)
     start = (cutoff - dt.timedelta(days=settings.training_lookback_days)) if settings.training_lookback_days else None
 
     client = client_from_settings(settings) if (upload or settings.data_source == "supabase") else None
@@ -215,6 +236,9 @@ def run_training(
                                     "series": int(panel.groupby(SERIES_KEYS).ngroups), "train_rows": len(X_tr),
                                     "es_rows": len(X_es), "test_origins": len(origins),
                                     "val_start": str(val_start.date())})
+        gaps = no_sale_ranges(panel)
+        log.info("days with no sales at any shop", extra={"count": sum(1 for _ in gaps), "ranges": gaps,
+                                                          "yearly_features": cfg.yearly_calendar})
 
         # ---------------- number of trees (early stopping) ----------------
         _, best_iter = fit_with_early_stopping(X_tr, y_tr, X_es, y_es, CATEGORICAL_FEATURES, seed=settings.random_seed)

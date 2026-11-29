@@ -96,3 +96,29 @@ def test_holiday_features_sri_lanka() -> None:
     f = add_features(panel, CFG).set_index("sale_date")
     assert f.loc["2026-04-13", "is_holiday"] == 1  # Sinhala and Tamil New Year eve
     assert f.loc["2026-04-12", "holiday_tomorrow"] == 1
+
+
+def test_yearly_features_off_by_default_but_old_models_keep_them():
+    from ml.config import Settings
+    from ml.features import YEARLY_FEATURES, FeatureConfig
+
+    assert Settings(_env_file=None).yearly_features is False
+    new = FeatureConfig(yearly_calendar=False).feature_columns()
+    assert not set(YEARLY_FEATURES) & set(new)
+    assert "dow" in new and "is_holiday" in new
+    # A config saved before the option existed has no "yearly_calendar" key.
+    old = FeatureConfig().to_dict()
+    old.pop("yearly_calendar")
+    assert set(YEARLY_FEATURES) <= set(FeatureConfig.from_dict(old).feature_columns())
+
+
+def test_no_sale_ranges_groups_consecutive_days():
+    import pandas as pd
+
+    from ml.train import no_sale_ranges
+
+    dates = pd.date_range("2025-12-01", periods=10, freq="D")
+    y = [5, 0, 0, 0, 4, 3, 0, 2, 2, 2]
+    panel = pd.DataFrame({"sale_date": list(dates) * 2, "location": ["A"] * 10 + ["B"] * 10,
+                          "category": "X", "y": y + [0] * 10})
+    assert no_sale_ranges(panel) == ["2025-12-02..2025-12-04 (3 days)", "2025-12-07"]
