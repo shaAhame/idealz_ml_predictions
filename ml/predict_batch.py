@@ -26,7 +26,6 @@ import pandas as pd
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
 from ml.features import build_panel
-from ml.forecasting import recursive_forecast
 from ml.intervals import apply_range, combo_key
 from ml.logging_utils import configure_logging
 from ml.registry import ModelBundle, ModelLoadError, load_serving_bundle, utc_now
@@ -61,7 +60,6 @@ def generate_forecasts(
     window_start: dt.date | None = None,
 ) -> pd.DataFrame:
     """`window_start`: first date of `daily` when only a recent window was loaded."""
-    cfg = bundle.fcfg
     yesterday = settings.cutoff_date(as_of)
     newest = check_freshness(daily, yesterday, settings.stale_data_days)
     # If the latest days are not in the sheet yet, forecast from the first missing day
@@ -73,7 +71,7 @@ def generate_forecasts(
         raise DataError(f"No active series in the last {settings.inactive_series_days} days.")
     start = cutoff + dt.timedelta(days=1)
     lag = (yesterday - cutoff).days
-    fc = recursive_forecast(bundle.pipeline, cfg, history, start, (horizon or settings.forecast_horizon) + lag)
+    fc = bundle.forecast(history, start, (horizon or settings.forecast_horizon) + lag)
     return fc
 
 

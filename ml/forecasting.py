@@ -57,6 +57,32 @@ def recursive_forecast(
     return pd.concat(outputs, ignore_index=True)
 
 
+def model_forecast(
+    near: Pipeline,
+    cfg: FeatureConfig,
+    history: pd.DataFrame,
+    start: dt.date | pd.Timestamp,
+    horizon: int,
+    far: Pipeline | None = None,
+    calibration: dict[str, float] | None = None,
+) -> pd.DataFrame:
+    """The production forecast: recursive model for every day, days 8-14 replaced by
+    the direct model when there is one, then the bias calibration. Same contract as
+    recursive_forecast. Extra columns y_pred_near / y_pred_far keep the raw parts."""
+    from ml.direct import apply_calibration, direct_forecast  # avoid an import cycle
+
+    fc = recursive_forecast(near, cfg, history, start, horizon).rename(columns={"y_pred": "y_pred_near"})
+    fc["y_pred_far"] = np.nan
+    if far is not None and not fc.empty:
+        far_fc = direct_forecast(far, cfg, history, pd.Timestamp(start), horizon)
+        if not far_fc.empty:
+            keys = ["sale_date", *SERIES_KEYS]
+            fc = fc.drop(columns="y_pred_far").merge(
+                far_fc[[*keys, "y_pred"]].rename(columns={"y_pred": "y_pred_far"}), on=keys, how="left")
+    fc["y_pred"] = fc["y_pred_far"].fillna(fc["y_pred_near"])
+    return apply_calibration(fc, calibration)
+
+
 def seasonal_naive_forecast(history: pd.DataFrame, start: dt.date | pd.Timestamp, horizon: int) -> pd.DataFrame:
     """Baseline: repeat the last observed week (same weekday, 7 days earlier)."""
     start = pd.Timestamp(start)

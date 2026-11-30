@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     # month / week-of-year / day-of-year features: only worth it with 2+ full years of
     # history; with one year they copy last year's one-off gaps into this year's forecast.
     yearly_features: bool = False
+    # Direct model for forecast days 8-14 (no error build-up from feeding predictions back).
+    far_model: bool = True
+    # Scale forecasts by the actual/forecast ratio measured in the walk-forward test.
+    calibrate: bool = True
     holiday_country: str | None = "LK"  # python-holidays code; "" disables holiday features
     random_seed: int = 42
 

@@ -17,15 +17,18 @@ import hashlib
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import joblib
+import pandas as pd
 from sklearn.pipeline import Pipeline
 
 from ml.config import Settings
+from ml.data_loader import SERIES_KEYS
 from ml.features import FeatureConfig
+from ml.forecasting import model_forecast
 from ml.supabase_client import SupabaseClient, client_from_settings
 
 log = logging.getLogger(__name__)
@@ -50,14 +53,26 @@ class ModelBundle:
     known_series: list[list[str]]
     metrics: dict[str, Any] = field(default_factory=dict)
     schema_version: int = BUNDLE_SCHEMA_VERSION
+    # Added later; bundles saved before have neither attribute and fall back to these
+    # class-level defaults (recursive model only, no calibration).
+    far_pipeline: Pipeline | None = None
+    calibration: dict[str, float] | None = None
+
+    def forecast(self, history: pd.DataFrame, start: Any, horizon: int) -> pd.DataFrame:
+        """[sale_date, *SERIES_KEYS, step, y_pred] for `horizon` days from `start`."""
+        fc = model_forecast(self.pipeline, self.fcfg, history, start, horizon,
+                            far=self.far_pipeline, calibration=self.calibration)
+        return fc[["sale_date", *SERIES_KEYS, "step", "y_pred"]]
 
     @property
     def fcfg(self) -> FeatureConfig:
         return FeatureConfig.from_dict(self.feature_config)
 
     def metadata(self) -> dict[str, Any]:
-        d = asdict(self)
+        d = asdict(replace(self, pipeline=None, far_pipeline=None))  # type: ignore[arg-type]
         d.pop("pipeline")
+        d.pop("far_pipeline", None)
+        d["has_far_model"] = self.far_pipeline is not None
         d["known_series_count"] = len(self.known_series)
         return d
 

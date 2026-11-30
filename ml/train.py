@@ -40,8 +40,9 @@ import pandas as pd
 
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
+from ml.direct import calibrate_walk_forward, far_frame, far_xy
 from ml.features import CATEGORICAL_FEATURES, FeatureConfig, add_features, build_panel, make_xy
-from ml.forecasting import backtest_at_origins, recursive_forecast, seasonal_naive_forecast, weekly_origins
+from ml.forecasting import backtest_at_origins, model_forecast, seasonal_naive_forecast, weekly_origins
 from ml.intervals import compute_intervals, coverage
 from ml.logging_utils import configure_logging
 from ml.metrics import metrics_by, regression_metrics
@@ -145,7 +146,7 @@ def champion_comparison(
         return base
 
     def champ_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
-        return recursive_forecast(champ.pipeline, champ.fcfg, hist, origin, h)
+        return champ.forecast(hist, origin, h)
 
     bt_ch = backtest_at_origins(panel, champ_fn, common, cutoff, settings.forecast_horizon)
     keys = ["origin", "sale_date", *SERIES_KEYS]
@@ -172,6 +173,50 @@ def weekly_metrics(bt: pd.DataFrame) -> dict[str, float] | None:
 
 def _horizon_bucket(step: pd.Series) -> pd.Series:
     return ((step - 1) // 7 * 7 + 1).astype(int).astype(str) + "-" + ((step - 1) // 7 * 7 + 7).astype(int).astype(str)
+
+
+def _summary(bt: pd.DataFrame, col: str) -> dict[str, float | None]:
+    """Daily WAPE overall / days 1-7 / days 8-14, bias, and WAPE of 7- and 14-day totals."""
+    m = regression_metrics(bt["y_true"], bt[col])
+    out: dict[str, float | None] = {"wape": round(m["wape"], 4), "bias": round(m["bias"], 4)}
+    for name, sel in (("wape_d1_7", bt["step"] <= 7), ("wape_d8_14", bt["step"] >= 8)):
+        out[name] = round(regression_metrics(bt.loc[sel, "y_true"], bt.loc[sel, col])["wape"], 4) if sel.any() \
+            else None
+    for name, days in (("wape_week", 7), ("wape_fortnight", 14)):
+        win = bt.loc[bt["step"] <= days]
+        tot = win.groupby(["origin", *SERIES_KEYS], observed=True).agg(
+            y_true=("y_true", "sum"), y_pred=(col, "sum"), n=("step", "size"))
+        tot = tot.loc[tot["n"] == days]
+        out[name] = round(regression_metrics(tot["y_true"], tot["y_pred"])["wape"], 4) if len(tot) else None
+    return out
+
+
+def compare_variants(bt: pd.DataFrame, allow_far: bool = True, allow_calibration: bool = True,
+                     ) -> tuple[dict[str, dict[str, float | None]], dict[str, pd.Series], dict[str, dict[str, float]]]:
+    """Score every allowed combination on the SAME walk-forward days. Calibration is
+    out-of-sample (each origin only uses errors from before it). Returns the scores,
+    the predictions and the serving calibration factors of each variant."""
+    preds: dict[str, pd.Series] = {"recursive": bt["y_pred_near"]}
+    factors: dict[str, dict[str, float]] = {}
+    if allow_far and bt["y_pred_far"].notna().any():
+        preds["direct_8_14"] = bt["y_pred"]
+    if allow_calibration:
+        for name in list(preds):
+            preds[f"{name}+calibration"], factors[f"{name}+calibration"] = calibrate_walk_forward(
+                bt.assign(_p=preds[name]), "_p")
+    scores = {name: _summary(bt.assign(_p=p), "_p") for name, p in preds.items()}
+    return scores, preds, factors
+
+
+def choose_variant(scores: dict[str, dict[str, float | None]]) -> str:
+    """Lowest daily WAPE (the promotion-gate metric); the simpler variant wins ties
+    within 0.1 percentage point."""
+    order = list(scores)  # simplest first
+    best = min(order, key=lambda n: (scores[n]["wape"] or float("inf")))
+    for n in order:
+        if (scores[n]["wape"] or float("inf")) <= (scores[best]["wape"] or float("inf")) + 0.001:
+            return n
+    return best
 
 
 def no_sale_ranges(panel: pd.DataFrame) -> list[str]:
@@ -226,8 +271,9 @@ def run_training(
         origins = weekly_origins(cutoff, n_weeks)
         val_start = origins[0]
         es_start = val_start - pd.Timedelta(days=settings.early_stopping_days)
-        feats = add_features(panel, cfg)
-        feats = feats.loc[feats["lag_1"].notna()]  # first day of each series has no history at all
+        feats_all = add_features(panel, cfg)
+        feats = feats_all.loc[feats_all["lag_1"].notna()]  # first day of each series has no history at all
+        far_rows = far_frame(feats_all, cfg) if settings.far_model else None
 
         pre = feats.loc[feats["sale_date"] < val_start]
         X_tr, y_tr = make_xy(pre.loc[pre["sale_date"] < es_start], cfg)
@@ -242,12 +288,23 @@ def run_training(
 
         # ---------------- number of trees (early stopping) ----------------
         _, best_iter = fit_with_early_stopping(X_tr, y_tr, X_es, y_es, CATEGORICAL_FEATURES, seed=settings.random_seed)
+        far_iter = None
+        if far_rows is not None:
+            far_pre = far_rows.loc[far_rows["sale_date"] < val_start]
+            Xf_tr, yf_tr = far_xy(far_pre.loc[far_pre["sale_date"] < es_start], cfg)
+            Xf_es, yf_es = far_xy(far_pre.loc[far_pre["sale_date"] >= es_start], cfg)
+            _, far_iter = fit_with_early_stopping(Xf_tr, yf_tr, Xf_es, yf_es, CATEGORICAL_FEATURES,
+                                                  seed=settings.random_seed)
 
         # ---------------- walk-forward test ----------------
         def model_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
             X_o, y_o = make_xy(feats.loc[feats["sale_date"] < origin], cfg)
             m = fit_fixed(X_o, y_o, CATEGORICAL_FEATURES, best_iter, seed=settings.random_seed)
-            return recursive_forecast(m, cfg, hist, origin, h)
+            far_m = None
+            if far_rows is not None and far_iter is not None:
+                Xf, yf = far_xy(far_rows.loc[far_rows["sale_date"] < origin], cfg)  # targets known before origin
+                far_m = fit_fixed(Xf, yf, CATEGORICAL_FEATURES, far_iter, seed=settings.random_seed)
+            return model_forecast(m, cfg, hist, origin, h, far=far_m)  # uncalibrated here
 
         def naive_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
             return seasonal_naive_forecast(hist, origin, h)
@@ -255,11 +312,22 @@ def run_training(
         horizon = settings.forecast_horizon
         bt = backtest_at_origins(panel, model_fn, origins, cutoff, horizon)
         bt_base = backtest_at_origins(panel, naive_fn, origins, cutoff, horizon)
+        variants, variant_preds, variant_factors = compare_variants(bt, settings.far_model, settings.calibrate)
+        variant = choose_variant(variants)
+        bt["y_pred"] = variant_preds[variant]
+        calibration = variant_factors.get(variant)
+        use_far = variant.startswith("direct_8_14")
+        log.info("variants on the walk-forward test", extra={"target": target, "chosen": variant,
+                                                             "calibration": calibration, "variants": variants})
         metrics = regression_metrics(bt["y_true"], bt["y_pred"])
         baseline = regression_metrics(bt_base["y_true"], bt_base["y_pred"])
         metrics["by_horizon"] = metrics_by(bt.assign(h=_horizon_bucket(bt["step"])), "h")
         metrics["by_category"] = metrics_by(bt, "category")
         metrics["best_iteration"] = best_iter
+        metrics["far_best_iteration"] = far_iter
+        metrics["calibration"] = calibration
+        metrics["variants"] = variants
+        metrics["variant"] = variant
         metrics["test"] = {"method": "walk-forward", "origins": len(origins), "first_origin": str(val_start.date()),
                            "last_day": str(cutoff)}
         weekly, weekly_base = weekly_metrics(bt), weekly_metrics(bt_base)
@@ -292,6 +360,10 @@ def run_training(
         # ---------------- final model on all data ----------------
         X_all, y_all = make_xy(feats, cfg)
         final = fit_fixed(X_all, y_all, CATEGORICAL_FEATURES, best_iter, seed=settings.random_seed)
+        final_far = None
+        if use_far and far_rows is not None and far_iter is not None:
+            Xf_all, yf_all = far_xy(far_rows, cfg)
+            final_far = fit_fixed(Xf_all, yf_all, CATEGORICAL_FEATURES, far_iter, seed=settings.random_seed)
         trained_at = utc_now()
         sha = git_sha()
         version = f"{target}-{trained_at:%Y%m%dT%H%M%SZ}-{sha[:7]}"
@@ -309,6 +381,8 @@ def run_training(
             data_end=str(cutoff),
             known_series=panel[SERIES_KEYS].drop_duplicates().values.tolist(),
             metrics=metrics,
+            far_pipeline=final_far,
+            calibration=calibration,
         )
         out = output_dir / version
         extra = {"baseline_metrics": baseline, "decision": decision.reason, "promote_candidate": decision.promote,
@@ -375,6 +449,13 @@ def _write_github_outputs(r: TrainResult) -> None:
                 f.write(f"| {k} | {m[k]:.4f} | {b[k]:.4f} |\n")
             if "weekly" in m and "weekly" in b:
                 f.write(f"| weekly wape (7-day totals) | {m['weekly']['wape']:.4f} | {b['weekly']['wape']:.4f} |\n")
+            if r.metrics.get("variants"):
+                f.write("\n| variant | daily wape | days 1-7 | days 8-14 | 7-day totals | 14-day totals | bias |\n"
+                        "|---|---|---|---|---|---|---|\n")
+                for name, v in r.metrics["variants"].items():
+                    mark = " (used)" if name == r.metrics.get("variant") else ""
+                    f.write(f"| {name}{mark} | {v['wape']} | {v['wape_d1_7']} | {v['wape_d8_14']} | "
+                            f"{v['wape_week']} | {v['wape_fortnight']} | {v['bias']} |\n")
             f.write(f"\n**Promoted:** {r.promoted} — {r.decision.reason}\n")
 
 

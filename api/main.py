@@ -37,7 +37,6 @@ from api.schemas import (
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
 from ml.features import build_panel
-from ml.forecasting import recursive_forecast
 from ml.logging_utils import configure_logging
 from ml.predict_batch import active_history, history_window_start
 from ml.registry import ModelBundle, load_serving_bundle, utc_now
@@ -125,7 +124,7 @@ class ForecastService:
         results: list[SeriesForecast] = []
         warnings: list[str] = []
         if not history.empty:
-            fc = recursive_forecast(bundle.pipeline, bundle.fcfg, history, start, req.horizon)
+            fc = bundle.forecast(history, start, req.horizon)
             known = {tuple(x) for x in bundle.known_series}
             for (loc, cat), g in fc.groupby(SERIES_KEYS, sort=True):
                 seen = (loc, cat) in known
