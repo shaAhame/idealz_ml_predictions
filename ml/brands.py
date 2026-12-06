@@ -55,6 +55,11 @@ def _clean(value: Any) -> str:
 
 
 _REGION = re.compile(r"\s*\([^)]*\)|\b(?:[A-Z]{1,3}/A|GLOBAL VERSION|ESIM|E-SIM|GPS|CELLULAR)\b\.?")
+# Words typed after the colour that describe the stock, not the colour: region codes,
+# TRC approval, distributor, activation, SIM type, Wi-Fi, warranty, bundles.
+_NOT_COLOUR = re.compile(
+    r"\s*\+.*$|\b(?:HNA|ZAA|ZPA|XA|JA|HN|AE|AH|ZA|TRCSL|TRC|GENXT|GENEXT|GNEXT|ACTIVE|ACTIVATED|ACT|NON|"
+    r"PHYSICAL|DUAL|SIM|E ?SIM|WI ?FI|WIFI|CELLULAR|\d+ ?YEARS?|WARRANTY)\b")
 _SIZE = re.compile(r"^\d+\s*(?:GB|TB|MM|W)$|^\d+\s*GB\s*/\s*\d+\s*(?:GB|TB)$")
 
 
@@ -65,6 +70,7 @@ def clean_colour(value: Any) -> str:
     if " - " in s:
         s = s.rsplit(" - ", 1)[1]
     s = _REGION.sub(" ", s)
+    s = _NOT_COLOUR.sub(" ", s)
     s = re.sub(r"\s+", " ", s).strip(" .-/")
     return "" if _SIZE.match(s) else s
 

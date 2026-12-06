@@ -142,6 +142,9 @@ def test_backtest_scores_storage_and_colour() -> None:
     ("APPLE IPHONE 17 PRO MAX 256GB - COSMIC ORANGE ( J/A )", "COSMIC ORANGE"),
     ("SILVER (X/A)", "SILVER"), ("BLACK GLOBAL VERSION.", "BLACK"), ("awesome  lilac", "AWESOME LILAC"),
     ("128GB", ""), ("12GB/256GB", ""), ("46MM", ""), ("", ""),
+    ("BLACK TRCSL", "BLACK"), ("BLUE GENXT", "BLUE"), ("BLUE + SMART WATCH", "BLUE"), ("BLUE E SIM", "BLUE"),
+    ("BURGUNDY 2 YEARS", "BURGUNDY"), ("BLACK HNA", "BLACK"), ("BLUE WI FI", "BLUE"), ("BLUE BLACK", "BLUE BLACK"),
+    ("AWESOME LILAC ACTIVE", "AWESOME LILAC"), ("BLACK TITANIUM", "BLACK TITANIUM"),
 ])
 def test_clean_colour(raw: str, clean: str) -> None:
     assert brands.clean_colour(raw) == clean
