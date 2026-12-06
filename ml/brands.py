@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import logging
+import math
 import re
 from typing import Any
 
@@ -50,8 +51,15 @@ def norm_key(value: Any) -> str:
     return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
 
 
+_EMPTY = {"", "NAN", "NONE", "NULL", "N/A", "NA", "-", "--", "0"}
+
+
 def _clean(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip().upper()
+    """Upper-case, single spaces; empty cells (None, NaN, "nan", "-", ...) -> ""."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return ""
+    s = re.sub(r"\s+", " ", str(value)).strip().upper()
+    return "" if s in _EMPTY else s
 
 
 _REGION = re.compile(r"\s*\([^)]*\)|\b(?:[A-Z]{1,3}/A|GLOBAL VERSION|ESIM|E-SIM|GPS|CELLULAR)\b\.?")

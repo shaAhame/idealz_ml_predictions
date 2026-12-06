@@ -148,3 +148,16 @@ def test_backtest_scores_storage_and_colour() -> None:
 ])
 def test_clean_colour(raw: str, clean: str) -> None:
     assert brands.clean_colour(raw) == clean
+
+
+def test_empty_cells_are_not_names() -> None:
+    nan = float("nan")
+    tx = _tx([("2026-11-01", "MARINO", "ACCESSORIES", "BACK CASE", nan),
+              ("2026-11-01", "MARINO", "ACCESSORIES", "BACK CASE", "nan"),
+              ("2026-11-01", "MARINO", "DEVICE", "APPLE", "IPHONE 16")]).assign(capacity=[None, "-", "128GB"],
+                                                                                 colour=["NaN", "", "BLACK"])
+    lines, _ = brands.lines_from_transactions(tx)
+    acc = lines.loc[lines["category"] == "ACCESSORIES"]
+    assert set(acc["model_key"]) == {""} and set(acc["cap_key"]) == {""} and set(acc["col_key"]) == {""}
+    tm = brands.top_models(lines, pd.Timestamp("2026-11-02"), S)
+    assert tm["category"].tolist() == ["DEVICE"]

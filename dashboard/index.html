@@ -81,15 +81,15 @@
   #kpis, .section { scroll-margin-top: 112px; }
   #refresh[aria-busy="true"] { opacity: .6; }
 
-  /* tap-to-open model rows */
-  details.model { border-radius: 8px; }
-  details.model > summary { list-style: none; cursor: pointer; }
-  details.model > summary::-webkit-details-marker { display: none; }
-  details.model > summary .bar-name::before { content: "▸"; display: inline-block; width: 14px; color: var(--text-muted);
-                                              transition: transform .15s; }
-  details.model[open] > summary .bar-name::before { transform: rotate(90deg); }
-  details.model[open] { background: var(--surface-2); margin: 0 -8px; padding: 0 8px 4px; }
-  .model-list > .bar-row .bar-name { padding-left: 14px; }   /* line up with rows that have ▸ */
+  /* colour list under a model, one tap away */
+  details.more { margin: -4px 0 10px; font-size: 12px; }
+  details.more > summary { cursor: pointer; color: var(--text-secondary); list-style: none; display: inline-flex; align-items: center;
+                           gap: 4px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; min-height: 28px; }
+  details.more > summary::-webkit-details-marker { display: none; }
+  details.more > summary::before { content: "▸"; transition: transform .15s; }
+  details.more[open] > summary::before { transform: rotate(90deg); }
+  details.more[open] > .variant { margin-top: 6px; }
+
   .tap-hint { font-size: 12px; color: var(--text-muted); margin: -2px 0 4px; }
 
   /* target switch */
@@ -670,24 +670,26 @@
         val.append(el("span", { class: "range" }, `${nf0.format(Math.floor(r.lo))}–${nf0.format(Math.ceil(r.hi))} items`));
       }
       row.append(el("div", { class: "bar-name", title: r.label }, r.label), track, val);
+      box.append(row);
+      // first split (storage) always visible; the others (colour) one tap away
       const splits = (r.splits || []).filter(([, parts]) => parts && parts.length);
-      if (!splits.length) { box.append(row); continue; }
-      const det = el("details", { class: "model" });
-      const sum = el("summary");
-      sum.append(row);
-      det.append(sum);
-      box.append(det);
-      for (const [label, parts] of splits) {
+      splits.forEach(([label, parts], i) => {
         const line = el("div", { class: "variant" });
-        line.append(el("span", { class: "variant-label" }, label));
         for (const v of parts) {
           const n = v.units < 1 ? "<1" : nf0.format(Math.round(v.units));
-          const chip = el("span", { class: "chip", title: v.lo != null ? `likely ${nf0.format(Math.floor(v.lo))}–${nf0.format(Math.ceil(v.hi))} items` : "" },
-                          `${v.name} ~${n}`);
-          line.append(chip);
+          line.append(el("span", { class: "chip", title: v.lo != null ? `likely ${nf0.format(Math.floor(v.lo))}–${nf0.format(Math.ceil(v.hi))} items` : "" },
+                         `${v.name} ~${n}`));
         }
-        det.append(line);
-      }
+        if (i === 0) {
+          line.prepend(el("span", { class: "variant-label" }, label));
+          box.append(line);
+        } else {
+          const det = el("details", { class: "more" });
+          det.append(el("summary", null, `${label} (${parts.length})`));
+          det.append(line);
+          box.append(det);
+        }
+      });
     }
   }
   const pct = (v) => (v == null ? null : `±${Math.round(v * 100)}%`);
@@ -725,7 +727,7 @@
       if (models.length) {
         block.append(el("h3", { class: "subhead" }, "Top models · all shops"));
         if (models.some((x) => (x.storage && x.storage.length) || (x.colour && x.colour.length))) {
-          block.append(el("div", { class: "tap-hint" }, "Tap a model to see storage and colour"));
+          block.append(el("div", { class: "tap-hint" }, "Storage under each model · tap \u201cColour\u201d to see colours"));
         }
         const mb = el("div", { class: "bars model-list" });
         block.append(mb);
