@@ -28,6 +28,7 @@ import pandas as pd
 from sklearn.pipeline import Pipeline
 
 from ml.data_loader import SERIES_KEYS
+from ml.events import EVENT_FEATURES
 from ml.features import CALENDAR_FEATURES, HOLIDAY_FEATURES, FeatureConfig, _calendar, add_features
 
 FAR_FROM, FAR_TO = 8, 14
@@ -52,11 +53,16 @@ def target_calendar_columns(cfg: FeatureConfig) -> list[str]:
     return cal + ([c for c in HOLIDAY_FEATURES if c in allowed] if cfg.holiday_country else [])
 
 
+def target_event_columns(cfg: FeatureConfig) -> list[str]:
+    return list(EVENT_FEATURES) if cfg.events else []
+
+
 def far_feature_columns(cfg: FeatureConfig) -> list[str]:
     return [*SERIES_KEYS, "horizon",
             *[f"o_{c}" for c in origin_columns(cfg)],
             *[f"t_lag_{k}" for k in TARGET_LAGS], "t_same_dow_mean_4w",
-            *[f"t_{c}" for c in target_calendar_columns(cfg)]]
+            *[f"t_{c}" for c in target_calendar_columns(cfg)],
+            *[f"t_{c}" for c in target_event_columns(cfg)]]
 
 
 def far_frame(feats: pd.DataFrame, cfg: FeatureConfig, horizons: Iterable[int] = range(FAR_FROM, FAR_TO + 1)
@@ -74,6 +80,8 @@ def far_frame(feats: pd.DataFrame, cfg: FeatureConfig, horizons: Iterable[int] =
     t_block = pd.DataFrame(t_lags)
     t_block["t_same_dow_mean_4w"] = t_block.mean(axis=1, skipna=True)
     cal = _calendar(df["sale_date"], cfg)[target_calendar_columns(cfg)].add_prefix("t_")
+    if cfg.events:  # the target day's own event flags (add_features put them on the row)
+        cal = pd.concat([cal, df[target_event_columns(cfg)].add_prefix("t_")], axis=1)
     ocols = origin_columns(cfg)
     o_grouped = df[ocols].groupby(keys, sort=False)
 
@@ -93,7 +101,7 @@ def far_xy(frame: pd.DataFrame, cfg: FeatureConfig) -> tuple[pd.DataFrame, pd.Se
 
 
 def direct_forecast(pipeline: Pipeline, cfg: FeatureConfig, history: pd.DataFrame, start: pd.Timestamp,
-                    horizon: int) -> pd.DataFrame:
+                    horizon: int, events: pd.DataFrame | None = None) -> pd.DataFrame:
     """Predict steps FAR_FROM..min(horizon, FAR_TO) from `history` (dense panel ending
     the day before `start`). Returns [sale_date, *SERIES_KEYS, step, y_pred]."""
     start = pd.Timestamp(start)
@@ -105,7 +113,7 @@ def direct_forecast(pipeline: Pipeline, cfg: FeatureConfig, history: pd.DataFram
     series = history[SERIES_KEYS].drop_duplicates()
     future = series.merge(pd.DataFrame({"sale_date": pd.date_range(start, periods=last_step, freq="D")}),
                           how="cross").assign(y=np.nan)
-    feats = add_features(pd.concat([work, future], ignore_index=True), cfg)
+    feats = add_features(pd.concat([work, future], ignore_index=True), cfg, events)
     frame = far_frame(feats, cfg, horizons=range(FAR_FROM, last_step + 1))
     frame = frame.loc[frame["sale_date"] == start + pd.to_timedelta(frame["horizon"] - 1, unit="D")]
     preds = np.clip(pipeline.predict(far_xy(frame, cfg)[0]), 0.0, None)

@@ -30,7 +30,7 @@ from ml.config import Settings
 from ml.data_loader import DataError, load_transactions_csv
 from ml.intervals import apply_range
 from ml.metrics import regression_metrics
-from ml.supabase_client import SupabaseClient
+from ml.supabase_client import SupabaseClient, SupabaseError
 
 log = logging.getLogger("ml.brands")
 
@@ -83,7 +83,32 @@ def clean_colour(value: Any) -> str:
     return "" if _SIZE.match(s) else s
 
 
-def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
+# name_fixes.field -> (key column, raw column) in lines_from_transactions
+FIX_FIELDS: dict[str, tuple[str, str]] = {"item": ("brand_key", "brand_raw"), "model": ("model_key", "model_raw"),
+                                          "capacity": ("cap_key", "cap_raw"), "colour": ("col_key", "col_raw")}
+
+
+def apply_fixes(df: pd.DataFrame, fixes: pd.DataFrame | None) -> pd.DataFrame:
+    """Approved spelling fixes: rows whose key is a known misspelling get the correct
+    name (and key). `fixes` = [field, wrong_key, correct_name] with apply = true."""
+    if fixes is None or fixes.empty:
+        return df
+    df = df.copy()
+    for field, (key, raw) in FIX_FIELDS.items():
+        f = fixes.loc[fixes["field"] == field]
+        if f.empty:
+            continue
+        clean = clean_colour if field == "colour" else _clean
+        names = dict(zip(f["wrong_key"], f["correct_name"].map(clean), strict=True))
+        hit = df[key].isin(list(names))
+        if hit.any():
+            df.loc[hit, raw] = df.loc[hit, key].map(names)
+            df.loc[hit, key] = df.loc[hit, raw].map(norm_key)
+    return df
+
+
+def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
+                            ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Daily line-item counts per shop, category, brand/item and model, plus a report
     of spellings that were merged and names that look alike (names only)."""
     if tx.empty:
@@ -102,6 +127,7 @@ def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, A
     df["model_key"] = df["model_raw"].map(norm_key)
     df["cap_key"] = df["cap_raw"].map(norm_key)
     df["col_key"] = df["col_raw"].map(norm_key)
+    df = apply_fixes(df, fixes)
 
     def display(key_col: str, raw_col: str) -> pd.Series:
         top = df.groupby([key_col, raw_col]).size().reset_index(name="c")
@@ -152,12 +178,84 @@ def load_lines(settings: Settings, start: dt.date | None, end: dt.date,
         return lines_from_transactions(tx.loc[keep])
     if client is None:
         raise DataError("load_lines needs a Supabase client")
+    fixes = load_fixes(client)
     filters = [("deleted_at", "is.null"), ("sale_date", f"lte.{end.isoformat()}")]
     if start:
         filters.append(("sale_date", f"gte.{start.isoformat()}"))
     cols = ["sale_date", "location", "category", "item", "model", "capacity", "colour"]
     rows = client.select_all("sales_transactions", select=",".join(cols), filters=filters, order="id.asc")
-    return lines_from_transactions(pd.DataFrame(rows, columns=cols))
+    return lines_from_transactions(pd.DataFrame(rows, columns=cols), fixes)
+
+
+def load_fixes(client: SupabaseClient) -> pd.DataFrame | None:
+    """Spelling fixes the owner approved (apply = true) in the name_fixes table."""
+    try:
+        rows = client.select_all("name_fixes", select="field,wrong_key,correct_name",
+                                 filters=[("apply", "is.true")], order="field.asc,wrong_key.asc")
+    except SupabaseError as exc:
+        if exc.status == 404:
+            return None
+        raise
+    return pd.DataFrame(rows, columns=["field", "wrong_key", "correct_name"]) if rows else None
+
+
+def _digits(key: str) -> str:
+    return "".join(re.findall(r"\d+", key))
+
+
+def suggest_fixes(lines: pd.DataFrame, min_ratio: float = 0.84, limit: int = 500) -> pd.DataFrame:
+    """Look-alike spellings of the same name: the rarer spelling -> the more common one.
+    Names whose numbers differ (20W/30W, iPhone 16/17, 2X PACK/PACK) are different
+    products and never suggested. The owner approves each fix (apply = true)."""
+    out = []
+    for field, (key, _) in FIX_FIELDS.items():
+        name_col = {"brand_key": "brand", "model_key": "model", "cap_key": "cap", "col_key": "col"}[key]
+        sub_ = lines.loc[(lines[key] != "") & (lines[key] != UNKNOWN)]
+        if sub_.empty:
+            continue
+        counts = sub_.groupby(key)["n"].sum()
+        names = sub_.drop_duplicates(key).set_index(key)[name_col]
+        min_len = 3 if field in ("colour", "capacity") else 4
+        by_digits: dict[str, list[str]] = {}
+        for k in counts.index:
+            if len(k) >= min_len:
+                by_digits.setdefault(_digits(k), []).append(k)
+        for group in by_digits.values():
+            keys = sorted(group, key=len)
+            for i, a in enumerate(keys):
+                for b in keys[i + 1:]:
+                    if len(b) - len(a) > 2:
+                        break
+                    ratio = difflib.SequenceMatcher(None, a, b).ratio()
+                    if ratio < min_ratio:
+                        continue
+                    wrong, right = (a, b) if counts[a] < counts[b] or (counts[a] == counts[b] and a > b) else (b, a)
+                    out.append({"field": field, "wrong_key": wrong, "wrong_name": str(names[wrong]),
+                                "correct_name": str(names[right]), "wrong_count": int(counts[wrong]),
+                                "correct_count": int(counts[right]), "similarity": round(ratio, 3)})
+    df = pd.DataFrame(out, columns=["field", "wrong_key", "wrong_name", "correct_name", "wrong_count",
+                                    "correct_count", "similarity"])
+    if df.empty:
+        return df
+    # a spelling close to several others: keep the suggestion towards the most common one
+    df = df.sort_values(["correct_count", "similarity"], ascending=False).drop_duplicates(["field", "wrong_key"])
+    return df.sort_values("wrong_count", ascending=False).head(limit).reset_index(drop=True)
+
+
+def save_suggestions(client: SupabaseClient, suggestions: pd.DataFrame) -> int:
+    """Add NEW suggestions to name_fixes; rows already there (and the owner's ticks or
+    edits) are left as they are."""
+    if suggestions.empty:
+        return 0
+    try:
+        client.upsert("name_fixes", suggestions.to_dict("records"), on_conflict="field,wrong_key",
+                      ignore_duplicates=True)
+    except SupabaseError as exc:
+        if exc.status == 404:
+            log.warning("name_fixes table missing: run the latest supabase/schema.sql")
+            return 0
+        raise
+    return len(suggestions)
 
 
 # ----------------------------------------------------------------------------

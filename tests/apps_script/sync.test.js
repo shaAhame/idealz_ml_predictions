@@ -38,9 +38,10 @@ class FakeRange {
   clearContents() { return this.clearContent(); }
   setFontWeight() { return this; }
   setNumberFormat(f) { this.sheet.formats.push([this.r, this.c, this.nr, this.nc, f]); return this; }
+  setDataValidation(rule) { this.sheet.validations.push([this.c, rule]); return this; }
 }
 class FakeSheet {
-  constructor(name, data) { this.name = name; this.data = data; this.maxCols = 26; this.writes = 0; this.hidden = []; this.formats = []; }
+  constructor(name, data) { this.name = name; this.data = data; this.maxCols = 26; this.writes = 0; this.hidden = []; this.formats = []; this.validations = []; }
   clear() { this.data = []; }
   setFrozenRows() {}
   setColumnWidth() {}
@@ -83,6 +84,11 @@ class FakeSupabase {
       return resp(201, '');
     }
     if (u.pathname === '/rest/v1/sales_transactions' && opts.method === 'get') return resp(200, '[]');
+    if (u.pathname === '/rest/v1/rpc/replace_events') {
+      assert.ok(Array.isArray(body.p_rows), 'p_rows must be an array');
+      this.events = body.p_rows;
+      return resp(200, String(body.p_rows.length));
+    }
     if (u.pathname === '/rest/v1/sync_seen_rows') { this.seen.push(...body); return resp(201, ''); }
     if (u.pathname === '/rest/v1/rpc/finalize_sales_sync') {
       const ids = new Set(this.seen.filter(s => s.run_id === body.p_run_id).map(s => s.row_id));
@@ -101,12 +107,33 @@ function makeContext(ss, db, props) {
   const fmt = (d, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
   const ctx = {
     console: { log: m => logs.push(m), warn: m => logs.push('WARN ' + m), error: m => logs.push('ERR ' + m) },
-    SpreadsheetApp: { getActive: () => ss, flush: () => {}, getUi: () => ({}) },
+    SpreadsheetApp: {
+      getActive: () => ss, flush: () => {}, getUi: () => ({}),
+      newDataValidation: () => {
+        const rule = {};
+        const b = {
+          requireDate: () => { rule.date = true; return b; },
+          requireValueInList: (list) => { rule.list = list; return b; },
+          setHelpText: () => b, setAllowInvalid: (v) => { rule.allowInvalid = v; return b; }, build: () => rule,
+        };
+        return b;
+      },
+    },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => { ctx.__propReads = (ctx.__propReads || 0) + 1; return k in props ? props[k] : null; } }) },
     Session: { getScriptTimeZone: () => (props.__scriptTz === undefined ? 'Asia/Colombo' : props.__scriptTz) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
     UrlFetchApp: { fetch: (url, opts) => db.handle(url, opts) },
-    ScriptApp: {},
+    ScriptApp: {
+      __triggers: [],
+      getProjectTriggers() { return this.__triggers; },
+      deleteTrigger(t) { this.__triggers = this.__triggers.filter((x) => x !== t); },
+      newTrigger(fn) {
+        const self = this; const t = { getHandlerFunction: () => fn };
+        const chain = { timeBased: () => chain, everyMinutes: (m) => { t.minutes = m; return chain; },
+                        everyDays: () => chain, atHour: () => chain, create: () => { self.__triggers.push(t); return t; } };
+        return chain;
+      },
+    },
     Utilities: {
       getUuid: () => crypto.randomUUID(),
       sleep: () => {},
@@ -122,7 +149,7 @@ function makeContext(ss, db, props) {
     Date, Math, JSON, Number, String, Object, Array, Error, isFinite, isNaN, parseInt, parseFloat, RegExp,
   };
   vm.createContext(ctx);
-  for (const f of ['sync_to_supabase.gs', 'history_import.gs']) {
+  for (const f of ['sync_to_supabase.gs', 'history_import.gs', 'events.gs']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../apps_script', f), 'utf8'), ctx);
   }
   ctx.__logs = logs;
@@ -403,6 +430,46 @@ test('buildHistory explains missing columns', () => {
   ss.sheets.excel_raw.data[0] = ss.sheets.excel_raw.data[0].map(h => (h === 'TOTAL' ? 'GRAND' : h));
   const ctx = makeContext(ss, new FakeSupabase(), { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x' });
   assert.throws(() => ctx.buildHistory(), /Could not find column\(s\) for: Revenue. Headers found/);
+});
+
+test('setupEvents builds the tab with drop-downs, one trigger, and syncs it', () => {
+  const ss = new FakeSpreadsheet(); const db = new FakeSupabase();
+  ss.sheets.Sales = new FakeSheet('Sales', [HEADER.slice(), ...sampleRows()]);
+  const ctx = makeContext(ss, db, { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x' });
+  const first = ctx.setupEvents();
+  ctx.setupEvents();                                                   // re-running keeps ONE trigger
+  const ev = ss.sheets.events;
+  assert.deepStrictEqual(ev.data[0], ['Date', 'End date', 'Shop', 'Type', 'Note']);
+  const shopRule = ev.validations.find(([c]) => c === 3)[1];
+  assert.strictEqual(shopRule.list[0], 'ALL');
+  assert.ok(shopRule.list.length > 1, 'shops come from the sales tab');
+  assert.deepStrictEqual([...ev.validations.find(([c]) => c === 4)[1].list],
+                         ['PROMOTION', 'NEW STOCK / LAUNCH', 'BULK ORDER', 'CLOSED', 'OTHER']);
+  assert.strictEqual(ctx.ScriptApp.__triggers.filter((t) => t.getHandlerFunction() === 'syncEvents').length, 1);
+  assert.strictEqual(first.events, 0);
+  assert.strictEqual(db.events.length, 0);
+});
+
+test('syncEvents sends valid rows and reports bad ones by row number', () => {
+  const ss = new FakeSpreadsheet(); const db = new FakeSupabase();
+  ss.sheets.events = new FakeSheet('events', [
+    ['Date', 'End date', 'Shop', 'Type', 'Note'],
+    [d(2026, 12, 10), '', 'all', 'promotion', 'Christmas 10% off'],
+    ['2026-09-20', '22/09/2026', ' marino ', 'NEW STOCK / LAUNCH', 'iPhone 18 arrived'],
+    ['', '', '', '', ''],
+    [d(2026, 11, 24), d(2026, 11, 20), 'PRIME', 'BULK ORDER', 'end before start'],
+    [d(2026, 11, 25), '', 'PRIME', 'SALE', 'unknown type'],
+    ['', '', 'PRIME', 'CLOSED', 'no date'],
+  ]);
+  const ctx = makeContext(ss, db, { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x' });
+  const res = ctx.syncEvents();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(db.events)), [
+    { event_date: '2026-12-10', end_date: null, location: 'ALL', event_type: 'PROMOTION', note: 'Christmas 10% off' },
+    { event_date: '2026-09-20', end_date: '2026-09-22', location: 'MARINO', event_type: 'NEW STOCK / LAUNCH', note: 'iPhone 18 arrived' },
+  ]);
+  assert.strictEqual(res.events, 2);
+  assert.strictEqual(res.skipped, 3);
+  assert.match(res.errors.join(' | '), /row 5: End date is before Date \| row 6: Type must be one of .* \| row 7: Date is empty/);
 });
 
 console.log(`\n${passed} Apps Script tests passed`);

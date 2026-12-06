@@ -292,6 +292,66 @@ create table if not exists public.brand_forecasts (
 );
 
 -- -----------------------------------------------------------------------------
+-- sales_events: the "events" tab of the sheet (apps_script/events.gs), replaced in
+-- full on every sync via replace_events(). The model uses them as known-in-advance
+-- flags (promotion, new stock / launch, bulk order, closed) per shop and day.
+-- -----------------------------------------------------------------------------
+create table if not exists public.sales_events (
+  id          bigint generated always as identity primary key,
+  event_date  date not null,
+  end_date    date,
+  location    text not null default 'ALL',           -- a shop, or ALL
+  event_type  text not null check (event_type in ('PROMOTION', 'NEW STOCK / LAUNCH', 'BULK ORDER', 'CLOSED', 'OTHER')),
+  note        text,
+  created_at  timestamptz not null default now(),
+  constraint sales_events_range check (end_date is null or end_date >= event_date),
+  constraint sales_events_location_nonempty check (btrim(location) <> '')
+);
+
+create or replace function public.replace_events(p_rows jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  n integer;
+begin
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    raise exception 'p_rows must be a JSON array' using errcode = '22023';
+  end if;
+  delete from sales_events where true;
+  insert into sales_events (event_date, end_date, location, event_type, note)
+  select (r ->> 'event_date')::date,
+         nullif(r ->> 'end_date', '')::date,
+         upper(coalesce(nullif(btrim(r ->> 'location'), ''), 'ALL')),
+         upper(btrim(r ->> 'event_type')),
+         nullif(r ->> 'note', '')
+    from jsonb_array_elements(p_rows) r;
+  get diagnostics n = row_count;
+  return n;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- name_fixes: spelling fixes for Brand/Item, Model, Capacity and Colour. Training
+-- suggests look-alike names (apply = false); the owner ticks `apply` in the
+-- Supabase Table Editor (and may edit correct_name). Only applied rows are used.
+-- -----------------------------------------------------------------------------
+create table if not exists public.name_fixes (
+  field          text not null check (field in ('item', 'model', 'capacity', 'colour')),
+  wrong_key      text not null,                       -- spelling with spaces/punctuation removed
+  wrong_name     text not null,
+  correct_name   text not null check (btrim(correct_name) <> ''),
+  wrong_count    integer,
+  correct_count  integer,
+  similarity     numeric(4, 3),
+  apply          boolean not null default false,
+  updated_at     timestamptz not null default now(),
+  primary key (field, wrong_key)
+);
+
+-- -----------------------------------------------------------------------------
 -- Views (security_invoker => the caller's RLS applies, not the view owner's)
 -- -----------------------------------------------------------------------------
 -- NOTE: there is no quantity column in the sheet, so `units` = number of line items.
@@ -342,6 +402,8 @@ alter table public.model_registry     enable row level security;
 alter table public.sales_forecasts    enable row level security;
 alter table public.forecast_snapshots enable row level security;
 alter table public.brand_forecasts    enable row level security;
+alter table public.sales_events       enable row level security;
+alter table public.name_fixes         enable row level security;
 
 -- No policies on sales_transactions / sync_seen_rows / model_registry:
 -- anon + authenticated get nothing; service_role bypasses RLS.
@@ -367,6 +429,10 @@ revoke all on public.forecast_snapshots, public.v_forecast_accuracy from anon, a
 grant all on public.forecast_snapshots to service_role;
 revoke all on public.brand_forecasts from anon, authenticated;   -- only via dashboard_data()
 grant all on public.brand_forecasts to service_role;
+revoke all on public.sales_events, public.name_fixes from anon, authenticated;
+grant all on public.sales_events, public.name_fixes to service_role;
+revoke execute on function public.replace_events(jsonb) from public, anon, authenticated;
+grant  execute on function public.replace_events(jsonb) to service_role;
 grant select on public.v_forecast_accuracy to service_role;
 revoke all on public.v_latest_forecasts from anon;
 grant select on public.sales_forecasts, public.v_latest_forecasts to authenticated;

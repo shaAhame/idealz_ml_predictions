@@ -26,6 +26,7 @@ import pandas as pd
 from ml import brands
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
+from ml.events import load_events
 from ml.features import build_panel
 from ml.intervals import apply_range, combo_key
 from ml.logging_utils import configure_logging
@@ -59,8 +60,10 @@ def generate_forecasts(
     as_of: dt.date | None = None,
     horizon: int | None = None,
     window_start: dt.date | None = None,
+    events: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """`window_start`: first date of `daily` when only a recent window was loaded."""
+    """`window_start`: first date of `daily` when only a recent window was loaded.
+    `events`: logged shop events (only used by models trained with them)."""
     yesterday = settings.cutoff_date(as_of)
     newest = check_freshness(daily, yesterday, settings.stale_data_days)
     # If the latest days are not in the sheet yet, forecast from the first missing day
@@ -72,7 +75,7 @@ def generate_forecasts(
         raise DataError(f"No active series in the last {settings.inactive_series_days} days.")
     start = cutoff + dt.timedelta(days=1)
     lag = (yesterday - cutoff).days
-    fc = bundle.forecast(history, start, (horizon or settings.forecast_horizon) + lag)
+    fc = bundle.forecast(history, start, (horizon or settings.forecast_horizon) + lag, events=events)
     return fc
 
 
@@ -177,7 +180,15 @@ def main(argv: list[str] | None = None) -> int:
         cutoff = settings.cutoff_date(args.as_of)
         start = history_window_start(settings, bundle, cutoff)
         daily = load_daily_sales(settings, start=start, end=cutoff)
-        fc = generate_forecasts(settings, bundle, daily, as_of=args.as_of, horizon=args.horizon, window_start=start)
+        events = None
+        if bundle.fcfg.events:
+            if settings.data_source == "supabase":
+                with client_from_settings(settings) as c:
+                    events = load_events(settings, c)
+            else:
+                events = load_events(settings, None)
+        fc = generate_forecasts(settings, bundle, daily, as_of=args.as_of, horizon=args.horizon, window_start=start,
+                                events=events)
     except DataError as exc:
         log.error("batch forecast aborted: %s", exc)
         return 2

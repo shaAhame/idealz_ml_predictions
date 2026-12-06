@@ -51,6 +51,7 @@ tests/                            46 pytest tests + Node harness for the Apps Sc
 docs/DEPLOYMENT.md                Render / Cloud Run / Railway
 docs/VERIFICATION.md              Step-by-step verification checklist
 docs/DASHBOARD.md                 Phone-friendly dashboard on GitHub Pages (setup + privacy)
+docs/EVENTS_AND_NAME_FIXES.md      Events tab (promotions, launches, bulk orders, closures) and spelling fixes
 dashboard/index.html              The dashboard page (no data or secrets inside)
 .github/workflows/dashboard.yml   Publishes the dashboard to GitHub Pages
 ```
@@ -115,6 +116,9 @@ See **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** (Render, Google Cloud Run, Rail
 
 ### 5. Dashboard (optional)
 Forecast vs actual on your phone, login-protected: see **[docs/DASHBOARD.md](docs/DASHBOARD.md)**.
+
+To make the forecast more accurate, log promotions, launches, bulk orders and closures, and approve
+spelling fixes: see **[docs/EVENTS_AND_NAME_FIXES.md](docs/EVENTS_AND_NAME_FIXES.md)**.
 
 ### 6. Verify
 Follow **[docs/VERIFICATION.md](docs/VERIFICATION.md)**.

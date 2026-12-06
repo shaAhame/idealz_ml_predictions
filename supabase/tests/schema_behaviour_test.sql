@@ -115,6 +115,27 @@ do $$ begin
         raise exception 'array payload accepted'; exception when check_violation then null; end;
 end $$;
 
+-- 5d. Events: replace_events swaps the whole tab in one go
+do $$ declare n int; begin
+  n := replace_events('[{"event_date":"2026-12-10","end_date":null,"location":"all","event_type":"promotion","note":"Xmas"},
+                        {"event_date":"2026-09-20","end_date":"2026-09-22","location":"MARINO","event_type":"NEW STOCK / LAUNCH","note":""}]');
+  assert n = 2, 'two events';
+  assert (select location from sales_events where event_type = 'PROMOTION') = 'ALL', 'upper-cased shop';
+  assert (select note from sales_events where location = 'MARINO') is null, 'empty note -> null';
+  n := replace_events('[{"event_date":"2026-12-11","location":"PRIME","event_type":"CLOSED"}]');
+  assert n = 1 and (select count(*) from sales_events) = 1, 'replaced, not appended';
+  begin perform replace_events('[{"event_date":"2026-12-11","event_type":"PARTY"}]');
+        raise exception 'bad type accepted'; exception when check_violation then null; end;
+  begin perform replace_events('[{"event_date":"2026-12-11","end_date":"2026-12-01","event_type":"OTHER"}]');
+        raise exception 'end before start accepted'; exception when check_violation then null; end;
+  begin perform replace_events('{}'); raise exception 'object accepted'; exception when invalid_parameter_value then null; end;
+  assert (select count(*) from sales_events) = 1, 'failed calls changed nothing';
+end $$;
+insert into name_fixes(field, wrong_key, wrong_name, correct_name) values ('colour', 'GALCIER', 'GALCIER', 'GLACIER');
+do $$ begin
+  assert (select apply from name_fixes) = false, 'suggestions start unapplied';
+end $$;
+
 -- 6. RLS: anon sees nothing, cannot call RPCs; authenticated reads forecasts only
 set local role anon;
 do $$ begin
@@ -129,6 +150,9 @@ do $$ begin
   begin perform 1 from sales_transactions; raise exception 'auth read tx'; exception when insufficient_privilege then null; end;
   begin perform 1 from forecast_snapshots; raise exception 'auth read snapshots'; exception when insufficient_privilege then null; end;
   begin perform 1 from brand_forecasts; raise exception 'auth read brands'; exception when insufficient_privilege then null; end;
+  begin perform 1 from sales_events; raise exception 'auth read events'; exception when insufficient_privilege then null; end;
+  begin perform 1 from name_fixes; raise exception 'auth read name fixes'; exception when insufficient_privilege then null; end;
+  begin perform replace_events('[]'); raise exception 'auth replaced events'; exception when insufficient_privilege then null; end;
   begin perform live_accuracy('revenue', 28); raise exception 'auth called live_accuracy'; exception when insufficient_privilege then null; end;
 end $$;
 reset role;

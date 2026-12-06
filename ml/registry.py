@@ -58,10 +58,12 @@ class ModelBundle:
     far_pipeline: Pipeline | None = None
     calibration: dict[str, float] | None = None
 
-    def forecast(self, history: pd.DataFrame, start: Any, horizon: int) -> pd.DataFrame:
-        """[sale_date, *SERIES_KEYS, step, y_pred] for `horizon` days from `start`."""
+    def forecast(self, history: pd.DataFrame, start: Any, horizon: int,
+                 events: pd.DataFrame | None = None) -> pd.DataFrame:
+        """[sale_date, *SERIES_KEYS, step, y_pred] for `horizon` days from `start`.
+        `events` only matters for models trained with event features."""
         fc = model_forecast(self.pipeline, self.fcfg, history, start, horizon,
-                            far=self.far_pipeline, calibration=self.calibration)
+                            far=self.far_pipeline, calibration=self.calibration, events=events)
         return fc[["sale_date", *SERIES_KEYS, "step", "y_pred"]]
 
     @property

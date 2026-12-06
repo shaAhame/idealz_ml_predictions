@@ -128,9 +128,12 @@ class SupabaseClient:
         *,
         on_conflict: str,
         chunk_size: int = 500,
+        ignore_duplicates: bool = False,
     ) -> int:
-        """Idempotent bulk upsert (INSERT ... ON CONFLICT DO UPDATE)."""
-        headers = {"Prefer": "resolution=merge-duplicates,return=minimal"}
+        """Idempotent bulk upsert (INSERT ... ON CONFLICT DO UPDATE), or with
+        ignore_duplicates=True INSERT ... ON CONFLICT DO NOTHING (existing rows untouched)."""
+        res = "ignore-duplicates" if ignore_duplicates else "merge-duplicates"
+        headers = {"Prefer": f"resolution={res},return=minimal"}
         for i in range(0, len(rows), chunk_size):
             self._request("POST", f"/rest/v1/{table}", params={"on_conflict": on_conflict},
                           json=list(rows[i : i + chunk_size]), headers=headers)

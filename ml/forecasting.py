@@ -26,6 +26,7 @@ def recursive_forecast(
     history: pd.DataFrame,
     start: dt.date | pd.Timestamp,
     horizon: int,
+    events: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Forecast `horizon` days from `start` for every series in `history`.
 
@@ -48,7 +49,7 @@ def recursive_forecast(
     for step in range(horizon):
         day = start + pd.Timedelta(days=step)
         work = pd.concat([work, series.assign(sale_date=day, y=np.nan)], ignore_index=True)
-        feats = add_features(work, cfg)
+        feats = add_features(work, cfg, events)
         rows = feats.index[feats["sale_date"] == day]
         preds = np.clip(pipeline.predict(feats.loc[rows, cols]), 0.0, None)
         work.loc[rows, "y"] = preds
@@ -65,16 +66,17 @@ def model_forecast(
     horizon: int,
     far: Pipeline | None = None,
     calibration: dict[str, float] | None = None,
+    events: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """The production forecast: recursive model for every day, days 8-14 replaced by
     the direct model when there is one, then the bias calibration. Same contract as
     recursive_forecast. Extra columns y_pred_near / y_pred_far keep the raw parts."""
     from ml.direct import apply_calibration, direct_forecast  # avoid an import cycle
 
-    fc = recursive_forecast(near, cfg, history, start, horizon).rename(columns={"y_pred": "y_pred_near"})
+    fc = recursive_forecast(near, cfg, history, start, horizon, events).rename(columns={"y_pred": "y_pred_near"})
     fc["y_pred_far"] = np.nan
     if far is not None and not fc.empty:
-        far_fc = direct_forecast(far, cfg, history, pd.Timestamp(start), horizon)
+        far_fc = direct_forecast(far, cfg, history, pd.Timestamp(start), horizon, events)
         if not far_fc.empty:
             keys = ["sale_date", *SERIES_KEYS]
             fc = fc.drop(columns="y_pred_far").merge(

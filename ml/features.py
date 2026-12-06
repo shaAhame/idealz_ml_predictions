@@ -19,6 +19,7 @@ from functools import lru_cache
 import pandas as pd
 
 from ml.data_loader import SERIES_KEYS
+from ml.events import EVENT_FEATURES, event_flags
 
 CATEGORICAL_FEATURES: list[str] = list(SERIES_KEYS)
 CALENDAR_FEATURES: list[str] = [
@@ -42,6 +43,8 @@ class FeatureConfig:
     # key and from_dict falls back to this default, so they keep loading unchanged).
     # New training passes Settings.yearly_features (default False).
     yearly_calendar: bool = True
+    # Shop events (ml/events.py) as features. False for models saved before.
+    events: bool = False
     extra: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -61,6 +64,8 @@ class FeatureConfig:
         cols += [c for c in CALENDAR_FEATURES if self.yearly_calendar or c not in YEARLY_FEATURES]
         if self.holiday_country:
             cols += HOLIDAY_FEATURES
+        if self.events:
+            cols += EVENT_FEATURES
         return cols
 
     def to_dict(self) -> dict[str, object]:
@@ -150,9 +155,10 @@ def _calendar(dates: pd.Series, cfg: FeatureConfig) -> pd.DataFrame:
     return out
 
 
-def add_features(panel: pd.DataFrame, cfg: FeatureConfig) -> pd.DataFrame:
+def add_features(panel: pd.DataFrame, cfg: FeatureConfig, events: pd.DataFrame | None = None) -> pd.DataFrame:
     """Return `panel` (same index) plus all feature columns. `y` may be NaN for
-    future rows; features of a row never read that row's own `y`."""
+    future rows; features of a row never read that row's own `y`. `events` is only
+    used when cfg.events (flags for the row's own day, known in advance)."""
     if panel.empty:
         return panel.assign(**{c: pd.Series(dtype=float) for c in cfg.feature_columns() if c not in panel})
     df = panel.sort_values([*SERIES_KEYS, "sale_date"])
@@ -176,7 +182,10 @@ def add_features(panel: pd.DataFrame, cfg: FeatureConfig) -> pd.DataFrame:
     feats["zero_share_28"] = gs.transform(
         lambda s: s.eq(0).astype(float).where(s.notna()).rolling(28, min_periods=7).mean())
 
-    out = pd.concat([df, pd.DataFrame(feats, index=df.index), _calendar(df["sale_date"], cfg)], axis=1)
+    parts = [df, pd.DataFrame(feats, index=df.index), _calendar(df["sale_date"], cfg)]
+    if cfg.events:
+        parts.append(event_flags(events, df[["sale_date", "location"]]))
+    out = pd.concat(parts, axis=1)
     return out.loc[panel.index]
 
 

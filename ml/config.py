@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     far_model: bool = True
     # Scale forecasts by the actual/forecast ratio measured in the walk-forward test.
     calibrate: bool = True
+    # Shop events from the sheet's "events" tab (ml/events.py). Training tests the model
+    # with and without them on the same weeks and keeps events only if the daily error
+    # drops by more than events_min_gain.
+    use_events: bool = True
+    events_min_gain: float = 0.001
+    local_events_path: Path | None = None
     # Items-sold forecast split by brand/item and top model (see ml/brands.py).
     brand_forecast: bool = True
     brand_window_days: int = 56

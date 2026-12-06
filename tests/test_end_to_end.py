@@ -195,3 +195,79 @@ def test_items_model_writes_brand_forecast(fake: FakeSupabase, tmp_path: Path, e
     fake.brands_missing = True                             # database not migrated yet: still green
     get_settings.cache_clear()
     assert predict_batch.main([]) == 0
+
+
+def test_events_are_learned_and_used(fake: FakeSupabase, tmp_path: Path) -> None:
+    import datetime as dt
+
+    from ml import predict_batch, train
+
+    daily = pd.DataFrame(fake.daily)
+    days = sorted(daily["sale_date"].unique())
+    promo = days[5::9]                                    # a promotion every 9th day at ISEVEN: 3x sales
+    hit = daily["sale_date"].isin(promo) & (daily["location"] == "ISEVEN")
+    for c in ("revenue", "profit", "units"):
+        daily.loc[hit, c] = daily.loc[hit, c] * 3
+    fake.daily = daily.to_dict("records")
+    today = Settings(_env_file=None).today()
+    planned = (today + dt.timedelta(days=3)).isoformat()   # a promotion logged for the coming week
+    fake.events = [{"event_date": d, "end_date": None, "location": "ISEVEN", "event_type": "PROMOTION"}
+                   for d in [*promo, planned]]
+
+    assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
+    [entry] = fake.registry.values()
+    et = entry["metrics"]["events_test"]
+    assert et["used"] and et["wape_with"] < et["wape_without"], et
+    assert "ev_promotion" in entry["feature_columns"]
+
+    get_settings.cache_clear()
+    assert predict_batch.main([]) == 0
+    fc = pd.DataFrame(list(fake.forecasts.values()))
+    shop = fc.loc[fc["location"] == "ISEVEN"].groupby("forecast_date")["predicted_value"].sum()
+    week = shop.loc[today.isoformat():(today + dt.timedelta(days=7)).isoformat()]
+    around = week.drop(planned)
+    assert shop[planned] > 1.5 * around.mean(), (shop[planned], around.mean())
+
+
+def test_no_events_table_trains_without_events(fake: FakeSupabase, tmp_path: Path) -> None:
+    from ml import train
+
+    fake.events = None                                     # table not created yet -> 404 -> no events
+    assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
+    [entry] = fake.registry.values()
+    assert entry["metrics"]["events_test"] == {"events": 0, "used": False,
+                                               "wape_without": pytest.approx(entry["metrics"]["wape"], abs=1e-4)}
+
+
+def test_spelling_fixes_suggested_then_applied_once_approved(fake: FakeSupabase, tmp_path: Path,
+                                                             env: pytest.MonkeyPatch) -> None:
+    from ml import predict_batch, train
+
+    for t in fake.transactions[:4000]:            # a rare misspelling of a common colour
+        if t.get("colour") == "BLACK":
+            t["colour"] = "BLCK"
+            break
+    for t in fake.transactions[:4000]:
+        if t.get("colour") == "BLACK":
+            t["colour"] = "BLCK"
+            break
+    env.setenv("TARGET_METRIC", "units")
+    get_settings.cache_clear()
+    assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
+    fix = fake.name_fixes.get(("colour", "BLCK"))
+    assert fix and fix["correct_name"] == "BLACK" and fix["apply"] is False
+
+    get_settings.cache_clear()
+    assert predict_batch.main([]) == 0
+    colours = {c["name"] for m in next(iter(fake.brand_forecasts.values()))["payload"]["models"] for c in m["colour"]}
+    fix["apply"] = True                           # the owner ticks "apply" in Supabase
+    fix["correct_name"] = "BLACK"
+    get_settings.cache_clear()
+    assert predict_batch.main([]) == 0
+    fixed = {c["name"] for m in next(iter(fake.brand_forecasts.values()))["payload"]["models"] for c in m["colour"]}
+    assert "BLCK" not in fixed and "BLACK" in fixed
+    assert colours - {"BLCK"} <= fixed
+    # training again keeps the owner's tick
+    get_settings.cache_clear()
+    assert train.main(["--output-dir", str(tmp_path / "art2")]) == 0
+    assert fake.name_fixes[("colour", "BLCK")]["apply"] is True

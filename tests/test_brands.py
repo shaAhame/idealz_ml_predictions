@@ -161,3 +161,28 @@ def test_empty_cells_are_not_names() -> None:
     assert set(acc["model_key"]) == {""} and set(acc["cap_key"]) == {""} and set(acc["col_key"]) == {""}
     tm = brands.top_models(lines, pd.Timestamp("2026-11-02"), S)
     assert tm["category"].tolist() == ["DEVICE"]
+
+
+def test_spelling_suggestions_never_mix_up_numbers() -> None:
+    rows = []
+    for item, n in (("APPLE 20W ADAPTER", 30), ("APPLE 20W ADAPTOR", 3), ("APPLE 30W ADAPTER", 9),
+                    ("GREEN PACK", 5), ("2X GREEN PACK", 4)):
+        rows += [("2026-11-01", "MARINO", "ACCESSORIES", item, "", "", "")] * n
+    for model, colour, n in (("IPHONE 16", "GLACIER", 20), ("IPHONE 16", "GALCIER", 2), ("IPHONE 17", "BLUE", 6),
+                             ("IPHONE 17", "BUE", 1)):
+        rows += [("2026-11-01", "MARINO", "DEVICE", "APPLE", model, "256GB", colour)] * n
+    tx = pd.DataFrame(rows, columns=["sale_date", "location", "category", "item", "model", "capacity", "colour"])
+    lines, _ = brands.lines_from_transactions(tx)
+    sug = brands.suggest_fixes(lines)
+    got = {(r.field, r.wrong_name, r.correct_name) for r in sug.itertuples()}
+    assert ("item", "APPLE 20W ADAPTOR", "APPLE 20W ADAPTER") in got
+    assert ("colour", "GALCIER", "GLACIER") in got and ("colour", "BUE", "BLUE") in got
+    assert not any("30W" in w or "30W" in c for _, w, c in got)          # 20W vs 30W: different products
+    assert not any(f == "model" for f, _, _ in got)                      # IPHONE 16 vs 17
+    assert not any("GREEN PACK" in w for _, w, _ in got)                 # 2X pack vs single
+
+    fixes = sug.loc[sug["wrong_name"].isin(["GALCIER", "APPLE 20W ADAPTOR"]), ["field", "wrong_key", "correct_name"]]
+    fixed, _ = brands.lines_from_transactions(tx, fixes)
+    assert "GALCIER" not in set(fixed["col"]) and fixed.loc[fixed["col"] == "GLACIER", "n"].sum() == 22
+    assert fixed.loc[fixed["brand"] == "APPLE 20W ADAPTER", "n"].sum() == 33
+    assert "BUE" in set(fixed["col"])                                     # not approved: unchanged

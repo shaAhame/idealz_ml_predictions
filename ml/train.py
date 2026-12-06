@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +42,7 @@ from ml import brands
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
 from ml.direct import calibrate_walk_forward, far_frame, far_xy
+from ml.events import known_at, load_events
 from ml.features import CATEGORICAL_FEATURES, FeatureConfig, add_features, build_panel, make_xy
 from ml.forecasting import backtest_at_origins, model_forecast, seasonal_naive_forecast, weekly_origins
 from ml.intervals import compute_intervals, coverage
@@ -130,6 +131,7 @@ def champion_comparison(
     bt: pd.DataFrame,
     origins: list[pd.Timestamp],
     cutoff: dt.date,
+    events: pd.DataFrame | None = None,
 ) -> dict[str, Any] | None:
     """Score the live model and the challenger on origins after the live model's
     data_end: days that neither model was trained on."""
@@ -147,7 +149,7 @@ def champion_comparison(
         return base
 
     def champ_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
-        return champ.forecast(hist, origin, h)
+        return champ.forecast(hist, origin, h, events=known_at(events, origin))
 
     bt_ch = backtest_at_origins(panel, champ_fn, common, cutoff, settings.forecast_horizon)
     keys = ["origin", "sale_date", *SERIES_KEYS]
@@ -225,6 +227,11 @@ def brand_test(settings: Settings, bt: pd.DataFrame, cutoff: dt.date, client: An
     try:
         lines, names = brands.load_lines(settings, None, cutoff, client)
         log.info("brand and model names", extra=names)  # names only: the repo and its logs are public
+        if client is not None and settings.data_source == "supabase":
+            sug = brands.suggest_fixes(lines)
+            saved = brands.save_suggestions(client, sug)
+            log.info("spelling fix suggestions", extra={"suggested": saved, "by_field": sug.groupby("field").size()
+                                                        .to_dict() if len(sug) else {}})
         result = brands.backtest(lines, bt, settings)
     except Exception as exc:
         log.warning("brand forecast test failed", extra={"error": str(exc)[:300]})
@@ -255,6 +262,68 @@ def no_sale_ranges(panel: pd.DataFrame) -> list[str]:
         out.append(str(a) if a == b else f"{a}..{b} ({(b - a).days + 1} days)")
         i = j + 1
     return out
+
+
+@dataclass
+class _Trial:
+    cfg: FeatureConfig
+    feats: pd.DataFrame
+    far_rows: pd.DataFrame | None
+    best_iter: int
+    far_iter: int | None
+    bt: pd.DataFrame
+    variants: dict[str, dict[str, float | None]]
+    variant: str
+    calibration: dict[str, float] | None
+    use_far: bool
+    train_rows: int
+    es_rows: int
+
+    @property
+    def wape(self) -> float:
+        return float(regression_metrics(self.bt["y_true"], self.bt["y_pred"])["wape"])
+
+
+def _fit_and_test(settings: Settings, panel: pd.DataFrame, cfg: FeatureConfig, origins: list[pd.Timestamp],
+                  cutoff: dt.date, val_start: pd.Timestamp, es_start: pd.Timestamp,
+                  events: pd.DataFrame | None) -> _Trial:
+    """Number of trees (early stopping before the test weeks), then the walk-forward
+    test at every weekly origin, then the choice between forecast versions."""
+    feats_all = add_features(panel, cfg, events)
+    feats = feats_all.loc[feats_all["lag_1"].notna()]  # first day of each series has no history at all
+    far_rows = far_frame(feats_all, cfg) if settings.far_model else None
+
+    pre = feats.loc[feats["sale_date"] < val_start]
+    X_tr, y_tr = make_xy(pre.loc[pre["sale_date"] < es_start], cfg)
+    X_es, y_es = make_xy(pre.loc[pre["sale_date"] >= es_start], cfg)
+    _, best_iter = fit_with_early_stopping(X_tr, y_tr, X_es, y_es, CATEGORICAL_FEATURES, seed=settings.random_seed)
+    far_iter = None
+    if far_rows is not None:
+        far_pre = far_rows.loc[far_rows["sale_date"] < val_start]
+        Xf_tr, yf_tr = far_xy(far_pre.loc[far_pre["sale_date"] < es_start], cfg)
+        Xf_es, yf_es = far_xy(far_pre.loc[far_pre["sale_date"] >= es_start], cfg)
+        _, far_iter = fit_with_early_stopping(Xf_tr, yf_tr, Xf_es, yf_es, CATEGORICAL_FEATURES,
+                                              seed=settings.random_seed)
+
+    def model_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
+        X_o, y_o = make_xy(feats.loc[feats["sale_date"] < origin], cfg)
+        m = fit_fixed(X_o, y_o, CATEGORICAL_FEATURES, best_iter, seed=settings.random_seed)
+        far_m = None
+        if far_rows is not None and far_iter is not None:
+            Xf, yf = far_xy(far_rows.loc[far_rows["sale_date"] < origin], cfg)  # targets known before origin
+            far_m = fit_fixed(Xf, yf, CATEGORICAL_FEATURES, far_iter, seed=settings.random_seed)
+        ev = known_at(events, origin) if cfg.events else None   # bulk orders only known once they happened
+        return model_forecast(m, cfg, hist, origin, h, far=far_m, events=ev)  # uncalibrated here
+
+    bt = backtest_at_origins(panel, model_fn, origins, cutoff, settings.forecast_horizon)
+    variants, variant_preds, variant_factors = compare_variants(bt, settings.far_model, settings.calibrate)
+    variant = choose_variant(variants)
+    bt["y_pred"] = variant_preds[variant]
+    calibration = variant_factors.get(variant)
+    log.info("variants on the walk-forward test", extra={"target": cfg.target, "events": cfg.events, "chosen": variant,
+                                                         "calibration": calibration, "variants": variants})
+    return _Trial(cfg, feats, far_rows, best_iter, far_iter, bt, variants, variant, calibration,
+                  variant.startswith("direct_8_14"), len(X_tr), len(X_es))
 
 
 def run_training(
@@ -289,54 +358,38 @@ def run_training(
         origins = weekly_origins(cutoff, n_weeks)
         val_start = origins[0]
         es_start = val_start - pd.Timedelta(days=settings.early_stopping_days)
-        feats_all = add_features(panel, cfg)
-        feats = feats_all.loc[feats_all["lag_1"].notna()]  # first day of each series has no history at all
-        far_rows = far_frame(feats_all, cfg) if settings.far_model else None
-
-        pre = feats.loc[feats["sale_date"] < val_start]
-        X_tr, y_tr = make_xy(pre.loc[pre["sale_date"] < es_start], cfg)
-        X_es, y_es = make_xy(pre.loc[pre["sale_date"] >= es_start], cfg)
-        log.info("training", extra={"cutoff": str(cutoff), "newest_sale": str(newest), "panel_rows": len(panel),
-                                    "series": int(panel.groupby(SERIES_KEYS).ngroups), "train_rows": len(X_tr),
-                                    "es_rows": len(X_es), "test_origins": len(origins),
-                                    "val_start": str(val_start.date())})
-        gaps = no_sale_ranges(panel)
-        log.info("days with no sales at any shop", extra={"count": sum(1 for _ in gaps), "ranges": gaps,
-                                                          "yearly_features": cfg.yearly_calendar})
-
-        # ---------------- number of trees (early stopping) ----------------
-        _, best_iter = fit_with_early_stopping(X_tr, y_tr, X_es, y_es, CATEGORICAL_FEATURES, seed=settings.random_seed)
-        far_iter = None
-        if far_rows is not None:
-            far_pre = far_rows.loc[far_rows["sale_date"] < val_start]
-            Xf_tr, yf_tr = far_xy(far_pre.loc[far_pre["sale_date"] < es_start], cfg)
-            Xf_es, yf_es = far_xy(far_pre.loc[far_pre["sale_date"] >= es_start], cfg)
-            _, far_iter = fit_with_early_stopping(Xf_tr, yf_tr, Xf_es, yf_es, CATEGORICAL_FEATURES,
-                                                  seed=settings.random_seed)
-
-        # ---------------- walk-forward test ----------------
-        def model_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
-            X_o, y_o = make_xy(feats.loc[feats["sale_date"] < origin], cfg)
-            m = fit_fixed(X_o, y_o, CATEGORICAL_FEATURES, best_iter, seed=settings.random_seed)
-            far_m = None
-            if far_rows is not None and far_iter is not None:
-                Xf, yf = far_xy(far_rows.loc[far_rows["sale_date"] < origin], cfg)  # targets known before origin
-                far_m = fit_fixed(Xf, yf, CATEGORICAL_FEATURES, far_iter, seed=settings.random_seed)
-            return model_forecast(m, cfg, hist, origin, h, far=far_m)  # uncalibrated here
+        horizon = settings.forecast_horizon
 
         def naive_fn(hist: pd.DataFrame, origin: pd.Timestamp, h: int) -> pd.DataFrame:
             return seasonal_naive_forecast(hist, origin, h)
 
-        horizon = settings.forecast_horizon
-        bt = backtest_at_origins(panel, model_fn, origins, cutoff, horizon)
         bt_base = backtest_at_origins(panel, naive_fn, origins, cutoff, horizon)
-        variants, variant_preds, variant_factors = compare_variants(bt, settings.far_model, settings.calibrate)
-        variant = choose_variant(variants)
-        bt["y_pred"] = variant_preds[variant]
-        calibration = variant_factors.get(variant)
-        use_far = variant.startswith("direct_8_14")
-        log.info("variants on the walk-forward test", extra={"target": target, "chosen": variant,
-                                                             "calibration": calibration, "variants": variants})
+        gaps = no_sale_ranges(panel)
+        log.info("days with no sales at any shop", extra={"count": sum(1 for _ in gaps), "ranges": gaps,
+                                                          "yearly_features": cfg.yearly_calendar})
+
+        # ---------------- fit + walk-forward test, without and with shop events ----------------
+        events = load_events(settings, client) if settings.use_events else None
+        trial = _fit_and_test(settings, panel, cfg, origins, cutoff, val_start, es_start, None)
+        log.info("training", extra={"cutoff": str(cutoff), "newest_sale": str(newest), "panel_rows": len(panel),
+                                    "series": int(panel.groupby(SERIES_KEYS).ngroups), "train_rows": trial.train_rows,
+                                    "es_rows": trial.es_rows, "test_origins": len(origins),
+                                    "val_start": str(val_start.date())})
+        events_test: dict[str, Any] = {"events": 0 if events is None else len(events), "used": False,
+                                       "wape_without": round(trial.wape, 4)}
+        if events is not None:
+            with_events = _fit_and_test(settings, panel, replace(cfg, events=True), origins, cutoff, val_start,
+                                        es_start, events)
+            events_test["wape_with"] = round(with_events.wape, 4)
+            events_test["weekly_wape_without"] = (weekly_metrics(trial.bt) or {}).get("wape")
+            events_test["weekly_wape_with"] = (weekly_metrics(with_events.bt) or {}).get("wape")
+            if with_events.wape < trial.wape - settings.events_min_gain:
+                trial = with_events
+                events_test["used"] = True
+        log.info("events on the walk-forward test", extra={"target": target, **events_test})
+        cfg, feats, far_rows = trial.cfg, trial.feats, trial.far_rows
+        best_iter, far_iter, bt = trial.best_iter, trial.far_iter, trial.bt
+        variants, variant, calibration, use_far = trial.variants, trial.variant, trial.calibration, trial.use_far
         metrics = regression_metrics(bt["y_true"], bt["y_pred"])
         baseline = regression_metrics(bt_base["y_true"], bt_base["y_pred"])
         metrics["by_horizon"] = metrics_by(bt.assign(h=_horizon_bucket(bt["step"])), "h")
@@ -346,6 +399,7 @@ def run_training(
         metrics["calibration"] = calibration
         metrics["variants"] = variants
         metrics["variant"] = variant
+        metrics["events_test"] = events_test
         metrics["test"] = {"method": "walk-forward", "origins": len(origins), "first_origin": str(val_start.date()),
                            "last_day": str(cutoff)}
         weekly, weekly_base = weekly_metrics(bt), weekly_metrics(bt_base)
@@ -364,7 +418,7 @@ def run_training(
         # ---------------- champion vs challenger on the same unseen days ----------------
         registry = ModelRegistry(client, settings.model_bucket) if (upload and client) else None
         production = registry.production(target) if registry else None
-        champion = champion_comparison(settings, registry, production, panel, bt, origins, cutoff) \
+        champion = champion_comparison(settings, registry, production, panel, bt, origins, cutoff, events) \
             if (registry and production) else None
         if champion:
             metrics["champion_comparison"] = champion

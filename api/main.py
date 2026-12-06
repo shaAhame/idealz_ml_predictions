@@ -36,6 +36,7 @@ from api.schemas import (
 )
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
+from ml.events import load_events
 from ml.features import build_panel
 from ml.logging_utils import configure_logging
 from ml.predict_batch import active_history, history_window_start
@@ -51,6 +52,7 @@ class _HistoryEntry:
     window_start: dt.date
     fetched_at: float
     daily: pd.DataFrame
+    events: pd.DataFrame | None = None
 
 
 class ForecastService:
@@ -92,7 +94,8 @@ class ForecastService:
                 return h
             start = history_window_start(self.settings, self._bundle, cutoff)
             daily = load_daily_sales(self.settings, start=start, end=cutoff, client=self.client)
-            self._history = _HistoryEntry(cutoff, start, time.monotonic(), daily)
+            events = load_events(self.settings, self.client) if self._bundle.fcfg.events else None
+            self._history = _HistoryEntry(cutoff, start, time.monotonic(), daily, events)
             return self._history
 
     def history_age(self) -> float | None:
@@ -124,7 +127,7 @@ class ForecastService:
         results: list[SeriesForecast] = []
         warnings: list[str] = []
         if not history.empty:
-            fc = bundle.forecast(history, start, req.horizon)
+            fc = bundle.forecast(history, start, req.horizon, events=hist.events)
             known = {tuple(x) for x in bundle.known_series}
             for (loc, cat), g in fc.groupby(SERIES_KEYS, sort=True):
                 seen = (loc, cat) in known

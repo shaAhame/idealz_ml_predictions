@@ -29,6 +29,8 @@ class FakeSupabase:
             t["id"] = range(1, len(t) + 1)
             t["deleted_at"] = None
             self.transactions = t.to_dict("records")
+        self.events: list[dict[str, Any]] | None = None   # None = table not created yet (404)
+        self.name_fixes: dict[tuple[str, str], dict[str, Any]] = {}
         self.brand_forecasts: dict[str, dict[str, Any]] = {}
         self.brands_missing = False
         self.registry: dict[str, dict[str, Any]] = {}
@@ -67,6 +69,20 @@ class FakeSupabase:
             return self._select(self.daily, params)
         if path == "/rest/v1/sales_transactions" and request.method == "GET":
             return self._select(self.transactions, params)
+        if path == "/rest/v1/sales_events" and request.method == "GET":
+            if self.events is None:
+                return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"})
+            return self._select([{**e, "id": i + 1} for i, e in enumerate(self.events)], params)
+        if path == "/rest/v1/name_fixes" and request.method == "GET":
+            return self._select(list(self.name_fixes.values()), params)
+        if path == "/rest/v1/name_fixes" and request.method == "POST":
+            ignore = "ignore-duplicates" in request.headers.get("prefer", "")
+            for row in json.loads(request.content):
+                key = (row["field"], row["wrong_key"])
+                if key in self.name_fixes and ignore:
+                    continue
+                self.name_fixes[key] = {**self.name_fixes.get(key, {"apply": False}), **row}
+            return httpx.Response(201)
         if path == "/rest/v1/brand_forecasts" and request.method == "POST":
             if self.brands_missing:
                 return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"})
@@ -139,7 +155,8 @@ class FakeSupabase:
                 op, val = v.split(".", 1)
                 fn = {"eq": lambda a, b: str(a) == b, "gte": lambda a, b: str(a) >= b,
                       "lte": lambda a, b: str(a) <= b,
-                      "is": lambda a, b: a is None if b == "null" else str(a).lower() == b}[op]
+                      "is": lambda a, b: a is None if b == "null" else (a is True if b == "true" else
+                                                                         a is False if b == "false" else False)}[op]
                 out = [r for r in out if fn(r.get(k), val)]
         if order:
             for part in reversed(order.split(",")):
