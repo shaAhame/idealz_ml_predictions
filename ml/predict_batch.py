@@ -197,6 +197,15 @@ def main(argv: list[str] | None = None) -> int:
                 bp = None
             if bp:
                 brands_written = write_brands(client, str(bp["first_day"]), bp)
+                models = bp.get("models") or []
+                log.info("brand forecast written", extra={   # names only: the repo and its logs are public
+                    "brand_rows": len(bp.get("brands") or []), "models": len(models),
+                    "models_with_storage": sum(1 for m in models if m.get("storage")),
+                    "models_with_colour": sum(1 for m in models if m.get("colour")),
+                    "top_models": [f'{m["category"]} | {m["brand"]} | {m["name"]} | storage: '
+                                   + ", ".join(v["name"] for v in m.get("storage") or [])
+                                   + " | colour: " + ", ".join(v["name"] for v in m.get("colour") or [])
+                                   for m in models]})
     log.info("batch forecast finished", extra={
         "run_id": run_id, "model_version": bundle.model_version, "rows": len(rows),
         "series": int(fc.groupby(SERIES_KEYS).ngroups), "first_date": rows[0]["forecast_date"],
