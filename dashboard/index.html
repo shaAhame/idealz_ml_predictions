@@ -111,6 +111,8 @@
   .primary[disabled] { opacity: .6; }
   .error { color: var(--critical); font-size: 14px; }
   .subhead { font-size: 15px; font-weight: 600; margin: 18px 0 2px; }
+  .cat-block + .cat-block { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 4px; }
+  .cat-title { font-size: 17px; font-weight: 650; margin: 14px 0 0; }
   #brand-card .note { font-size: 12.5px; color: var(--text-muted); margin-top: 10px; line-height: 1.45; }
   .empty { padding: 24px 8px; text-align: center; color: var(--text-muted); }
   .foot { font-size: 12px; color: var(--text-muted); margin-top: 18px; }
@@ -193,10 +195,7 @@
   <div class="card section" id="brand-card" hidden>
     <h2>Next 7 days by brand / item</h2>
     <div class="sub" id="brand-sub"></div>
-    <div class="bars" id="brand-bars"></div>
-    <h3 class="subhead" id="model-title">Top models · all shops</h3>
-    <div class="bars" id="model-bars"></div>
-    <div class="note" id="brand-note"></div>
+    <div id="brand-blocks"></div>
   </div>
 
   <div class="card section" id="table-card">
@@ -627,31 +626,52 @@
   }
   const pct = (v) => (v == null ? null : `±${Math.round(v * 100)}%`);
 
+  const isDeviceCat = (c) => /DEVICE|PHONE|MOBILE|TAB|WATCH|LAPTOP/i.test(c);
+  const catLabel = (c) => c.charAt(0) + c.slice(1).toLowerCase();
+
   function renderBrands(today) {
     const card = $("brand-card");
     const p = DATA.brands;
     card.hidden = !(isUnits() && p && Array.isArray(p.brands));
     if (card.hidden) return;
-    const loc = filters.location || "*", cat = filters.category || "*";
-    const rows = p.brands.filter((b) => b.location === loc && b.category === cat)
-      .map((b) => ({ ...b, label: b.name }))
-      .sort((a, b) => (a.key === "OTHER") - (b.key === "OTHER") || b.units - a.units);
-    barRows($("brand-bars"), rows);
-    const models = (p.models || []).filter((m) => cat === "*" || m.category === cat)
-      .sort((a, b) => b.units - a.units).slice(0, 10)
-      .map((m) => ({ ...m, label: `${m.brand} · ${m.name}` + (cat === "*" ? ` (${m.category})` : "") }));
-    $("model-title").hidden = !models.length;
-    barRows($("model-bars"), models);
-    if (!models.length) $("model-bars").replaceChildren();
+    const loc = filters.location || "*";
+    const cats = filters.category ? [filters.category]
+      : [...new Set(p.brands.map((b) => b.category).filter((c) => c !== "*"))]
+          .sort((a, b) => isDeviceCat(b) - isDeviceCat(a) || a.localeCompare(b));   // devices first
+    const t = p.test || {}, byCat = (t.brand && t.brand.by_category) || {}, m = t.model || {};
+    const blocks = $("brand-blocks");
+    blocks.replaceChildren();
+    for (const cat of cats) {
+      const dev = isDeviceCat(cat);
+      const block = el("div", { class: "cat-block" });
+      block.append(el("h3", { class: "cat-title" }, `${catLabel(cat)} · ${dev ? "by brand" : "top items"}`));
+      const rows = p.brands.filter((b) => b.location === loc && b.category === cat)
+        .map((b) => ({ ...b, label: b.name }))
+        .sort((a, b) => (a.key === "OTHER") - (b.key === "OTHER") || b.units - a.units);
+      const bars = el("div", { class: "bars" });
+      block.append(bars);
+      barRows(bars, rows);
+      const models = (p.models || []).filter((x) => x.category === cat)
+        .sort((a, b) => b.units - a.units).slice(0, 10)
+        .map((x) => ({ ...x, label: `${x.brand} · ${x.name}` }));
+      if (models.length) {
+        block.append(el("h3", { class: "subhead" }, "Top models · all shops"));
+        const mb = el("div", { class: "bars" });
+        block.append(mb);
+        barRows(mb, models);
+      }
+      const c = byCat[cat] || {};
+      const notes = [];
+      if (c.wape != null) notes.push(`Tested on ${t.brand.origins} weeks: 7-day totals ${pct(c.wape)} per shop` +
+        (c.naive_wape != null ? ` (repeating last week: ${pct(c.naive_wape)})` : "") + ".");
+      if (models.length && m.wape != null) notes.push(`Top models ${pct(m.wape)}: a rough guide for your best sellers; new models have no history yet.`);
+      if (!dev) notes.push("Item names are split by spelling differences; a dropdown list in the sheet makes this more accurate.");
+      block.append(el("div", { class: "note" }, notes.join(" ")));
+      blocks.append(block);
+    }
     const old = p.first_day < today ? ` · made for ${shortDate(p.first_day)}` : "";
-    $("brand-sub").textContent = `${shortDate(p.first_day)} – ${shortDate(p.last_day)}${old} · each group's forecast split by its recent sales mix`;
-    const t = p.test || {}, b = t.brand || {}, m = t.model || {};
-    const parts = [];
-    if (b.wape != null) parts.push(`Brands tested on ${b.origins} weeks: 7-day totals ${pct(b.wape)} per shop` +
-      (b.all_shops_wape != null ? `, ${pct(b.all_shops_wape)} for all shops together` : "") +
-      (b.naive_wape != null ? ` (repeating last week: ${pct(b.naive_wape)})` : "") + ".");
-    if (m.wape != null) parts.push(`Top models: ${pct(m.wape)} (repeating last week: ${pct(m.naive_wape)}). A rough guide for your best sellers; new models have no history yet.`);
-    $("brand-note").textContent = parts.join(" ");
+    $("brand-sub").textContent = `${shortDate(p.first_day)} – ${shortDate(p.last_day)}${old}` +
+      (loc === "*" ? " · all shops" : ` · ${loc}`) + " · each group's forecast split by its recent sales mix";
   }
 
   // --- Daily table ---
