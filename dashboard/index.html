@@ -111,6 +111,10 @@
   .primary[disabled] { opacity: .6; }
   .error { color: var(--critical); font-size: 14px; }
   .subhead { font-size: 15px; font-weight: 600; margin: 18px 0 2px; }
+  .variant { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: -2px 0 8px; font-size: 12px; }
+  .variant-label { color: var(--text-muted); min-width: 52px; }
+  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; color: var(--text-secondary);
+          font-variant-numeric: tabular-nums; white-space: nowrap; }
   .cat-block + .cat-block { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 4px; }
   .cat-title { font-size: 17px; font-weight: 650; margin: 14px 0 0; }
   #brand-card .note { font-size: 12.5px; color: var(--text-muted); margin-top: 10px; line-height: 1.45; }
@@ -622,6 +626,18 @@
       }
       row.append(el("div", { class: "bar-name", title: r.label }, r.label), track, val);
       box.append(row);
+      for (const [label, parts] of r.splits || []) {
+        if (!parts || !parts.length) continue;
+        const line = el("div", { class: "variant" });
+        line.append(el("span", { class: "variant-label" }, label));
+        for (const v of parts) {
+          const n = v.units < 1 ? "<1" : nf0.format(Math.round(v.units));
+          const chip = el("span", { class: "chip", title: v.lo != null ? `likely ${nf0.format(Math.floor(v.lo))}–${nf0.format(Math.ceil(v.hi))} items` : "" },
+                          `${v.name} ~${n}`);
+          line.append(chip);
+        }
+        box.append(line);
+      }
     }
   }
   const pct = (v) => (v == null ? null : `±${Math.round(v * 100)}%`);
@@ -653,7 +669,8 @@
       barRows(bars, rows);
       const models = (p.models || []).filter((x) => x.category === cat)
         .sort((a, b) => b.units - a.units).slice(0, 10)
-        .map((x) => ({ ...x, label: `${x.brand} · ${x.name}` }));
+        .map((x) => ({ ...x, label: `${x.brand} · ${x.name}`,
+                       splits: [["Storage", x.storage], ["Colour", x.colour]] }));
       if (models.length) {
         block.append(el("h3", { class: "subhead" }, "Top models · all shops"));
         const mb = el("div", { class: "bars" });
@@ -665,6 +682,8 @@
       if (c.wape != null) notes.push(`Tested on ${t.brand.origins} weeks: 7-day totals ${pct(c.wape)} per shop` +
         (c.naive_wape != null ? ` (repeating last week: ${pct(c.naive_wape)})` : "") + ".");
       if (models.length && m.wape != null) notes.push(`Top models ${pct(m.wape)}: a rough guide for your best sellers; new models have no history yet.`);
+      if (models.length && (t.storage || t.colour)) notes.push(`Storage ${pct((t.storage || {}).wape) || "—"}, colour ${pct((t.colour || {}).wape) || "—"} ` +
+        `(repeating last week: ${pct((t.storage || {}).naive_wape) || "—"} / ${pct((t.colour || {}).naive_wape) || "—"}). Only sales where storage / colour was entered are counted.`);
       if (!dev) notes.push("Item names are split by spelling differences; a dropdown list in the sheet makes this more accurate.");
       block.append(el("div", { class: "note" }, notes.join(" ")));
       blocks.append(block);

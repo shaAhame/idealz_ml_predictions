@@ -36,7 +36,10 @@ log = logging.getLogger("ml.brands")
 OTHER = "OTHER"
 ALL = "*"
 UNKNOWN = "UNKNOWN"
-LINE_COLUMNS = ["sale_date", "location", "category", "brand_key", "brand", "model_key", "model", "n"]
+LINE_COLUMNS = ["sale_date", "location", "category", "brand_key", "brand", "model_key", "model",
+                "cap_key", "cap", "col_key", "col", "n"]
+# Splits of each top model: attribute -> (key column, display column, how many to show)
+VARIANTS: dict[str, tuple[str, str, int]] = {"storage": ("cap_key", "cap", 5), "colour": ("col_key", "col", 8)}
 
 
 # ----------------------------------------------------------------------------
@@ -62,10 +65,14 @@ def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, A
         "category": tx["category"].map(_clean),
         "brand_raw": tx.get("item", pd.Series("", index=tx.index)).map(_clean),
         "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(_clean),
+        "cap_raw": tx.get("capacity", pd.Series("", index=tx.index)).map(_clean),
+        "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(_clean),
     })
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
     df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)
     df["model_key"] = df["model_raw"].map(norm_key)
+    df["cap_key"] = df["cap_raw"].map(norm_key)
+    df["col_key"] = df["col_raw"].map(norm_key)
 
     def display(key_col: str, raw_col: str) -> pd.Series:
         top = df.groupby([key_col, raw_col]).size().reset_index(name="c")
@@ -76,25 +83,31 @@ def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, A
     model_name = display("model_key", "model_raw")
     df["brand"] = df["brand_key"].map(brand_name)
     df["model"] = df["model_key"].map(model_name)
+    df["cap"] = df["cap_key"].map(display("cap_key", "cap_raw"))
+    df["col"] = df["col_key"].map(display("col_key", "col_raw"))
 
-    lines = (df.groupby(["sale_date", "location", "category", "brand_key", "brand", "model_key", "model"],
-                        observed=True).size().reset_index(name="n"))
+    lines = (df.groupby(LINE_COLUMNS[:-1], observed=True).size().reset_index(name="n"))
     return lines[LINE_COLUMNS], name_report(df)
 
 
 def name_report(df: pd.DataFrame, limit: int = 25) -> dict[str, Any]:
     merged = []
-    for col, raw in (("brand_key", "brand_raw"), ("model_key", "model_raw")):
+    for col, raw in (("brand_key", "brand_raw"), ("model_key", "model_raw"), ("cap_key", "cap_raw"),
+                     ("col_key", "col_raw")):
         spellings = df.loc[df[col] != ""].groupby(col)[raw].unique()
         merged += [sorted(v) for v in spellings if len(v) > 1]
     keys = sorted(k for k in df["brand_key"].unique() if k and k != UNKNOWN)
+    colours = sorted(k for k in df["col_key"].unique() if k)
     look_alike = []
-    for i, a in enumerate(keys):
-        for b in keys[i + 1:]:
-            if min(len(a), len(b)) >= 4 and abs(len(a) - len(b)) <= 2 \
-                    and difflib.SequenceMatcher(None, a, b).ratio() >= 0.84:
-                look_alike.append([a, b])
+    for names in (keys, colours):
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                if min(len(a), len(b)) >= 4 and abs(len(a) - len(b)) <= 2 \
+                        and difflib.SequenceMatcher(None, a, b).ratio() >= 0.84:
+                    look_alike.append([a, b])
     return {"brands": len(keys), "models": int(df.loc[df["model_key"] != "", "model_key"].nunique()),
+            "capacities": int(df.loc[df["cap_key"] != "", "cap_key"].nunique()), "colours": len(colours),
+            "colours_list": [df.loc[df["col_key"] == k, "col"].iloc[0] for k in colours][:60],
             "merged": merged[:limit], "merged_total": len(merged),
             "look_alike": look_alike[:limit], "look_alike_total": len(look_alike)}
 
@@ -113,9 +126,9 @@ def load_lines(settings: Settings, start: dt.date | None, end: dt.date,
     filters = [("deleted_at", "is.null"), ("sale_date", f"lte.{end.isoformat()}")]
     if start:
         filters.append(("sale_date", f"gte.{start.isoformat()}"))
-    rows = client.select_all("sales_transactions", select="sale_date,location,category,item,model",
-                             filters=filters, order="id.asc")
-    return lines_from_transactions(pd.DataFrame(rows, columns=["sale_date", "location", "category", "item", "model"]))
+    cols = ["sale_date", "location", "category", "item", "model", "capacity", "colour"]
+    rows = client.select_all("sales_transactions", select=",".join(cols), filters=filters, order="id.asc")
+    return lines_from_transactions(pd.DataFrame(rows, columns=cols))
 
 
 # ----------------------------------------------------------------------------
@@ -175,6 +188,15 @@ def top_models(lines: pd.DataFrame, end: pd.Timestamp, s: Settings) -> pd.DataFr
         return pd.DataFrame(columns=["category", "brand_key", "model_key", "share"])
     sh = sh.loc[sh["model_key"] != ""].sort_values(["share", "model_key"], ascending=[False, True])
     return sh.loc[sh.groupby("category").cumcount() < s.top_models].reset_index(drop=True)
+
+
+def variant_shares(lines: pd.DataFrame, end: pd.Timestamp, s: Settings, attr: str) -> pd.DataFrame:
+    """[category, brand_key, model_key, <attr key>, share]: each storage size / colour as a
+    share of its model's line items (lines where it was left blank count in the total)."""
+    key = VARIANTS[attr][0]
+    lv = ["category", "brand_key", "model_key"]
+    sh = shares(lines.loc[lines["model_key"] != ""], lv, [key], end, s)
+    return sh.loc[sh[key] != ""] if not sh.empty else pd.DataFrame(columns=[*lv, key, "share"])
 
 
 # ----------------------------------------------------------------------------
@@ -239,6 +261,7 @@ def _backtest_one(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[st
         pred=("y_pred", "sum"), days=("step", "size")).reset_index()
     grp = grp.loc[grp["days"] == 7]
     brand_rows, model_rows = [], []
+    variant_rows: dict[str, list[pd.DataFrame]] = {}
     for origin_value, g in grp.groupby("origin"):
         origin = pd.Timestamp(origin_value)
         cut = shares(lines, ["location", "category"], ["brand_key"], origin, s)
@@ -273,6 +296,19 @@ def _backtest_one(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[st
         m = tm.merge(a, on=keys, how="left").merge(nv.reset_index(), on=keys, how="left") \
               .merge(av.reset_index(), on=keys, how="left").fillna({"actual": 0.0, "naive": 0.0, "avg8": 0.0})
         model_rows.append(m.assign(origin=origin))
+        for attr, (key, _, _) in VARIANTS.items():
+            vs = variant_shares(lines, origin, s, attr).merge(tm[[*keys, "pred"]], on=keys)
+            if vs.empty:
+                continue
+            vs = vs.assign(pred=vs["share"] * vs["pred"])
+            vk = [*keys, key]
+            top = tm[keys]
+            wa = _week_actuals(lines.loc[lines[key] != ""], origin, vk).merge(top, on=keys)
+            hv = hn.loc[(hn[key] != "") & (hn["sale_date"] >= origin - pd.Timedelta(days=7))]
+            nvv = hv.groupby(vk)["n"].sum().rename("naive").reset_index().merge(top, on=keys)
+            cells = (vs[[*vk, "pred"]].merge(wa, on=vk, how="outer").merge(nvv, on=vk, how="outer")
+                     .fillna({"pred": 0.0, "actual": 0.0, "naive": 0.0}))
+            variant_rows.setdefault(attr, []).append(cells.assign(origin=origin))
 
     out: dict[str, Any] = {"window_days": s.brand_window_days, "half_life_days": s.brand_half_life_days,
                            "min_share": s.brand_min_share, "top_n": s.brand_top_n, "top_models": s.top_models}
@@ -298,6 +334,10 @@ def _backtest_one(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[st
             "wape": _wape(m, "pred"), "naive_wape": _wape(m, "naive"), "avg8_wape": _wape(m, "avg8"),
             "q": _q(_log_err(m["actual"], m["pred"]), s),
         }
+    for attr, parts in variant_rows.items():
+        v = pd.concat(parts, ignore_index=True)
+        out[attr] = {"origins": int(v["origin"].nunique()), "wape": _wape(v, "pred"),
+                     "naive_wape": _wape(v, "naive"), "q": _q(_log_err(v["actual"], v["pred"]), s)}
     return out
 
 
@@ -338,10 +378,20 @@ def payload(fc: pd.DataFrame, lines: pd.DataFrame, test: dict[str, Any], s: Sett
         cat_pred = grp.groupby("category")["pred"].sum()
         mnames = lines.drop_duplicates(["brand_key", "model_key"]).set_index(["brand_key", "model_key"])["model"]
         q_m = (test.get("model") or {}).get("q")
+        splits = {attr: variant_shares(lines, shares_end, s, attr) for attr in VARIANTS}
         for r in tm.itertuples(index=False):
             units = r.share * float(cat_pred.get(r.category, 0.0))
-            models.append({"category": r.category, "brand": names.get(r.brand_key, r.brand_key),
-                           "name": mnames.get((r.brand_key, r.model_key), r.model_key), **_ranged(units, q_m)})
+            row: dict[str, Any] = {"category": r.category, "brand": names.get(r.brand_key, r.brand_key),
+                                   "name": mnames.get((r.brand_key, r.model_key), r.model_key), **_ranged(units, q_m)}
+            for attr, (key, disp, k) in VARIANTS.items():
+                vs = splits[attr]
+                vs = vs.loc[(vs["category"] == r.category) & (vs["brand_key"] == r.brand_key)
+                            & (vs["model_key"] == r.model_key)].sort_values("share", ascending=False).head(k)
+                vnames = lines.drop_duplicates(key).set_index(key)[disp]
+                q_v = (test.get(attr) or {}).get("q")
+                row[attr] = [{"name": vnames.get(v[key], v[key]), **_ranged(v["share"] * units, q_v)}
+                             for _, v in vs.iterrows()]
+            models.append(row)
     return {
         "first_day": first_day.date().isoformat(),
         "last_day": (first_day + pd.Timedelta(days=6)).date().isoformat(),

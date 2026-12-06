@@ -188,6 +188,8 @@ def test_items_model_writes_brand_forecast(fake: FakeSupabase, tmp_path: Path, e
     assert total == pytest.approx(week["predicted_value"].sum(), rel=0.01)
     assert all(b["lo"] <= b["units"] <= b["hi"] for b in p["brands"] if b["lo"] is not None)
     assert p["models"] and all(m["category"] == "PHONES" for m in p["models"])
+    assert any(m["storage"] for m in p["models"]) and any(m["colour"] for m in p["models"])
+    assert "storage" in test and "colour" in test
     assert "q" not in p["test"]["brand"]                 # ranges' internals stay out of the page
 
     fake.brands_missing = True                             # database not migrated yet: still green

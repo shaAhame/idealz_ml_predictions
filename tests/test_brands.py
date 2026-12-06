@@ -36,10 +36,11 @@ def _lines(days: int = 70) -> pd.DataFrame:
     rows = []
     for d in pd.date_range("2026-09-01", periods=days, freq="D"):
         for loc in ("A", "B"):
-            rows += [(d, loc, "DEVICE", "APPLE", "APPLE", "IP15", "IP15", 6),
-                     (d, loc, "DEVICE", "SAMSUNG", "SAMSUNG", "S24", "S24", 3),
-                     (d, loc, "DEVICE", "NOKIA", "NOKIA", "", "", 1 if d.day % 5 == 0 else 0),
-                     (d, loc, "ACCESSORIES", "CASE", "CASE", "", "", 10)]
+            rows += [(d, loc, "DEVICE", "APPLE", "APPLE", "IP15", "IP15", "128GB", "128GB", "BLACK", "BLACK", 4),
+                     (d, loc, "DEVICE", "APPLE", "APPLE", "IP15", "IP15", "256GB", "256GB", "BLUE", "BLUE", 2),
+                     (d, loc, "DEVICE", "SAMSUNG", "SAMSUNG", "S24", "S24", "", "", "", "", 3),
+                     (d, loc, "DEVICE", "NOKIA", "NOKIA", "", "", "", "", "", "", 1 if d.day % 5 == 0 else 0),
+                     (d, loc, "ACCESSORIES", "CASE", "CASE", "", "", "", "", "", "", 10)]
     df = pd.DataFrame(rows, columns=brands.LINE_COLUMNS)
     return df.loc[df["n"] > 0].reset_index(drop=True)
 
@@ -105,3 +106,32 @@ def test_backtest_scores_against_simple_guesses() -> None:
     assert res["brand"]["wape"] < 0.1 and res["brand"]["avg8_wape"] < 0.1    # stable shares: all methods close
     assert res["model"]["wape"] is not None
     assert np.isfinite(res["brand"]["all_shops_wape"])
+
+
+def test_storage_and_colour_split_each_top_model() -> None:
+    lines = _lines()
+    end = pd.Timestamp("2026-11-01")
+    st = brands.variant_shares(lines, end, S, "storage")
+    ip = st.loc[st["model_key"] == "IP15"].set_index("cap_key")["share"]
+    assert ip.to_dict() == pytest.approx({"128GB": 4 / 6, "256GB": 2 / 6})
+    assert st.loc[st["model_key"] == "S24"].empty            # storage never entered for S24
+
+    grp = pd.DataFrame({"sale_date": pd.date_range(end, periods=7), "location": "A", "category": "DEVICE",
+                        "y_pred": 10.0})
+    p = brands.payload(grp, lines, {}, S, first_day=end, shares_end=end, model_version="v")
+    ip15 = next(m for m in p["models"] if m["name"] == "IP15")
+    assert [v["name"] for v in ip15["storage"]] == ["128GB", "256GB"]
+    assert sum(v["units"] for v in ip15["colour"]) == pytest.approx(ip15["units"], rel=0.02)
+    s24 = next(m for m in p["models"] if m["name"] == "S24")
+    assert s24["storage"] == [] and s24["colour"] == []
+
+
+def test_backtest_scores_storage_and_colour() -> None:
+    lines = _lines(days=100)
+    origins = pd.date_range("2026-10-27", periods=4, freq="7D")
+    rows = [{"origin": o, "sale_date": o + pd.Timedelta(days=k), "step": k + 1, "location": loc, "category": cat,
+             "y_true": 0, "y_pred": v} for o in origins for k in range(7) for loc in ("A", "B")
+            for cat, v in (("DEVICE", 9.2), ("ACCESSORIES", 10.0))]
+    res = brands._backtest_one(lines, pd.DataFrame(rows), S)
+    assert res["storage"]["origins"] == 4 and res["storage"]["wape"] < 0.1
+    assert res["colour"]["wape"] < 0.1

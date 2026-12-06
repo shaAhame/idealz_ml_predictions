@@ -22,7 +22,9 @@ class FakeSupabase:
             self.daily = d.to_dict("records")
         self.transactions: list[dict[str, Any]] = []
         if transactions is not None:
-            t = transactions.loc[:, ["sale_date", "location", "category", "item", "model"]].copy()
+            cols = [c for c in ("sale_date", "location", "category", "item", "model", "capacity", "colour")
+                    if c in transactions]
+            t = transactions.loc[:, cols].copy()
             t["sale_date"] = pd.to_datetime(t["sale_date"]).dt.date.astype(str)
             t["id"] = range(1, len(t) + 1)
             t["deleted_at"] = None
