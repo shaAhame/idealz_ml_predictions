@@ -54,6 +54,21 @@ def _clean(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip().upper()
 
 
+_REGION = re.compile(r"\s*\([^)]*\)|\b(?:[A-Z]{1,3}/A|GLOBAL VERSION|ESIM|E-SIM|GPS|CELLULAR)\b\.?")
+_SIZE = re.compile(r"^\d+\s*(?:GB|TB|MM|W)$|^\d+\s*GB\s*/\s*\d+\s*(?:GB|TB)$")
+
+
+def clean_colour(value: Any) -> str:
+    """"APPLE IPHONE 17 256GB - BLACK (HN/A)" -> "BLACK"; "SILVER (X/A)" -> "SILVER";
+    sizes typed in the colour column ("128GB") -> "" (not a colour)."""
+    s = _clean(value)
+    if " - " in s:
+        s = s.rsplit(" - ", 1)[1]
+    s = _REGION.sub(" ", s)
+    s = re.sub(r"\s+", " ", s).strip(" .-/")
+    return "" if _SIZE.match(s) else s
+
+
 def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Daily line-item counts per shop, category, brand/item and model, plus a report
     of spellings that were merged and names that look alike (names only)."""
@@ -66,7 +81,7 @@ def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, A
         "brand_raw": tx.get("item", pd.Series("", index=tx.index)).map(_clean),
         "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(_clean),
         "cap_raw": tx.get("capacity", pd.Series("", index=tx.index)).map(_clean),
-        "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(_clean),
+        "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(clean_colour),
     })
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
     df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)

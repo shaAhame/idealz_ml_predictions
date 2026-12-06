@@ -230,7 +230,7 @@ def brand_test(settings: Settings, bt: pd.DataFrame, cutoff: dt.date, client: An
         log.warning("brand forecast test failed", extra={"error": str(exc)[:300]})
         return None
     pct: dict[str, Any] = {lvl: {k: v for k, v in (result.get(lvl) or {}).items() if not k.startswith("q")}
-                           for lvl in ("brand", "model")}
+                           for lvl in ("brand", "model", "storage", "colour")}
     pct.update(window_days=result.get("window_days"), half_life_days=result.get("half_life_days"),
                tried=result.get("tried"))
     log.info("brand forecast test", extra=pct)

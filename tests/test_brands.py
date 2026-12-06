@@ -135,3 +135,13 @@ def test_backtest_scores_storage_and_colour() -> None:
     res = brands._backtest_one(lines, pd.DataFrame(rows), S)
     assert res["storage"]["origins"] == 4 and res["storage"]["wape"] < 0.1
     assert res["colour"]["wape"] < 0.1
+
+
+@pytest.mark.parametrize(("raw", "clean"), [
+    ("APPLE IPHONE 17 256GB - BLACK (HN/A)", "BLACK"),
+    ("APPLE IPHONE 17 PRO MAX 256GB - COSMIC ORANGE ( J/A )", "COSMIC ORANGE"),
+    ("SILVER (X/A)", "SILVER"), ("BLACK GLOBAL VERSION.", "BLACK"), ("awesome  lilac", "AWESOME LILAC"),
+    ("128GB", ""), ("12GB/256GB", ""), ("46MM", ""), ("", ""),
+])
+def test_clean_colour(raw: str, clean: str) -> None:
+    assert brands.clean_colour(raw) == clean
