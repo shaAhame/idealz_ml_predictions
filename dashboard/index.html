@@ -6,11 +6,17 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1a1a19" media="(prefers-color-scheme: dark)">
 <title>Idealz · Sales forecast</title>
-<link rel="icon" href="data:,">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/favicon.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Forecast">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <style>
   :root {
     color-scheme: light;
@@ -58,6 +64,33 @@
   .filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
   .filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-secondary); flex: 1 1 140px; max-width: 260px; }
   .filters select { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+
+  /* sticky controls: forecast switch + section tabs stay on screen while scrolling */
+  .top-actions { display: flex; gap: 6px; }
+  .controls { position: sticky; top: 0; z-index: 5; background: var(--page); margin: 0 -16px 12px;
+              padding: max(8px, env(safe-area-inset-top)) 16px 8px; border-bottom: 1px solid transparent; }
+  .controls.stuck { border-bottom-color: var(--border); }
+  .controls .seg { margin: 0 0 8px; display: flex; }
+  .controls .seg button { flex: 1; }
+  @media (min-width: 700px) { .controls .seg { display: inline-flex; } .controls .seg button { flex: none; } }
+  .jump { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .jump::-webkit-scrollbar { display: none; }
+  .jump a { flex: none; text-decoration: none; font-size: 13px; color: var(--text-secondary); padding: 6px 12px;
+            border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); min-height: 32px; }
+  .jump a.on { background: var(--text-primary); color: var(--page); border-color: var(--text-primary); }
+  #kpis, .section { scroll-margin-top: 112px; }
+  #refresh[aria-busy="true"] { opacity: .6; }
+
+  /* tap-to-open model rows */
+  details.model { border-radius: 8px; }
+  details.model > summary { list-style: none; cursor: pointer; }
+  details.model > summary::-webkit-details-marker { display: none; }
+  details.model > summary .bar-name::before { content: "▸"; display: inline-block; width: 14px; color: var(--text-muted);
+                                              transition: transform .15s; }
+  details.model[open] > summary .bar-name::before { transform: rotate(90deg); }
+  details.model[open] { background: var(--surface-2); margin: 0 -8px; padding: 0 8px 4px; }
+  .model-list > .bar-row .bar-name { padding-left: 14px; }   /* line up with rows that have ▸ */
+  .tap-hint { font-size: 12px; color: var(--text-muted); margin: -2px 0 4px; }
 
   /* target switch */
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 3px; background: var(--surface-2); margin: 0 0 12px; }
@@ -156,12 +189,24 @@
       <h1>Sales forecast</h1>
       <div class="sub" id="status-line">Loading…</div>
     </div>
-    <button class="linkbtn" id="signout" type="button">Sign out</button>
+    <div class="top-actions">
+      <button class="linkbtn" id="refresh" type="button" aria-label="Refresh data">↻ Refresh</button>
+      <button class="linkbtn" id="signout" type="button">Sign out</button>
+    </div>
   </div>
 
-  <div class="seg" id="target-switch" role="group" aria-label="What to forecast" hidden>
-    <button type="button" data-target="revenue" aria-pressed="true">Revenue</button>
-    <button type="button" data-target="units" aria-pressed="false">Items sold</button>
+  <div class="controls" id="controls">
+    <div class="seg" id="target-switch" role="group" aria-label="What to forecast" hidden>
+      <button type="button" data-target="revenue" aria-pressed="true">Revenue</button>
+      <button type="button" data-target="units" aria-pressed="false">Items sold</button>
+    </div>
+    <nav class="jump" id="jump" aria-label="Jump to section">
+      <a href="#kpis" data-sec="kpis">Overview</a>
+      <a href="#trend-card" data-sec="trend-card">Trend</a>
+      <a href="#split-card" data-sec="split-card">Shops</a>
+      <a href="#brand-card" data-sec="brand-card" id="jump-brands" hidden>Brands</a>
+      <a href="#table-card" data-sec="table-card">Days</a>
+    </nav>
   </div>
 
   <div class="filters" id="filters">
@@ -625,9 +670,14 @@
         val.append(el("span", { class: "range" }, `${nf0.format(Math.floor(r.lo))}–${nf0.format(Math.ceil(r.hi))} items`));
       }
       row.append(el("div", { class: "bar-name", title: r.label }, r.label), track, val);
-      box.append(row);
-      for (const [label, parts] of r.splits || []) {
-        if (!parts || !parts.length) continue;
+      const splits = (r.splits || []).filter(([, parts]) => parts && parts.length);
+      if (!splits.length) { box.append(row); continue; }
+      const det = el("details", { class: "model" });
+      const sum = el("summary");
+      sum.append(row);
+      det.append(sum);
+      box.append(det);
+      for (const [label, parts] of splits) {
         const line = el("div", { class: "variant" });
         line.append(el("span", { class: "variant-label" }, label));
         for (const v of parts) {
@@ -636,7 +686,7 @@
                           `${v.name} ~${n}`);
           line.append(chip);
         }
-        box.append(line);
+        det.append(line);
       }
     }
   }
@@ -649,6 +699,7 @@
     const card = $("brand-card");
     const p = DATA.brands;
     card.hidden = !(isUnits() && p && Array.isArray(p.brands));
+    $("jump-brands").hidden = card.hidden;
     if (card.hidden) return;
     const loc = filters.location || "*";
     const cats = filters.category ? [filters.category]
@@ -673,7 +724,10 @@
                        splits: [["Storage", x.storage], ["Colour", x.colour]] }));
       if (models.length) {
         block.append(el("h3", { class: "subhead" }, "Top models · all shops"));
-        const mb = el("div", { class: "bars" });
+        if (models.some((x) => (x.storage && x.storage.length) || (x.colour && x.colour.length))) {
+          block.append(el("div", { class: "tap-hint" }, "Tap a model to see storage and colour"));
+        }
+        const mb = el("div", { class: "bars model-list" });
         block.append(mb);
         barRows(mb, models);
       }
@@ -724,6 +778,7 @@
     renderSplit(today);
     renderBrands(today);
     renderTable(act, fc, today);
+    onScroll();
   }
 
   // --------------------------------------------------------------------------
@@ -770,6 +825,31 @@
     }
   });
 
+  $("refresh").addEventListener("click", async () => {
+    const b = $("refresh");
+    if (b.getAttribute("aria-busy") === "true") return;
+    b.setAttribute("aria-busy", "true"); b.textContent = "Updating…";
+    try { await refresh(); } finally { b.removeAttribute("aria-busy"); b.textContent = "↻ Refresh"; }
+  });
+  function onScroll() {
+    const c = $("controls");
+    if (!c || $("dash-view").hidden) return;
+    c.classList.toggle("stuck", c.getBoundingClientRect().top <= 0 && window.scrollY > 0);
+    let current = "kpis";
+    for (const a of document.querySelectorAll("#jump a")) {
+      const sec = $(a.dataset.sec);
+      if (!a.hidden && sec && !sec.hidden && sec.getBoundingClientRect().top < 130) current = a.dataset.sec;
+    }
+    for (const a of document.querySelectorAll("#jump a")) a.classList.toggle("on", a.dataset.sec === current);
+  }
+  window.addEventListener("scroll", onScroll, { passive: true });
+  for (const a of document.querySelectorAll("#jump a")) {
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      const sec = $(a.dataset.sec);
+      if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
   $("signout").addEventListener("click", async () => {
     const s = store.get(SESSION_KEY);
     store.del(SESSION_KEY);
