@@ -649,8 +649,8 @@
     const parts = [];
     if (b.wape != null) parts.push(`Brands tested on ${b.origins} weeks: 7-day totals ${pct(b.wape)} per shop` +
       (b.all_shops_wape != null ? `, ${pct(b.all_shops_wape)} for all shops together` : "") +
-      (b.avg8_wape != null ? ` (an 8-week average would be ${pct(b.avg8_wape)})` : "") + ".");
-    if (m.wape != null) parts.push(`Top models: ${pct(m.wape)} (8-week average ${pct(m.avg8_wape)}). A rough guide for your best sellers; new models have no history yet.`);
+      (b.naive_wape != null ? ` (repeating last week: ${pct(b.naive_wape)})` : "") + ".");
+    if (m.wape != null) parts.push(`Top models: ${pct(m.wape)} (repeating last week: ${pct(m.naive_wape)}). A rough guide for your best sellers; new models have no history yet.`);
     $("brand-note").textContent = parts.join(" ");
   }
 

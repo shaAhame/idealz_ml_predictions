@@ -138,9 +138,10 @@ def brand_payload(settings: Settings, bundle: ModelBundle, fc: pd.DataFrame, as_
         return None
     start = fc["sale_date"].min()                      # first day without actuals
     today = pd.Timestamp(settings.cutoff_date(as_of) + dt.timedelta(days=1))
-    lines, _ = brands.load_lines(settings, (start - pd.Timedelta(days=settings.brand_window_days)).date(),
+    s = brands.settings_for(settings, test)            # sales-mix window chosen by the weekly test
+    lines, _ = brands.load_lines(s, (start - pd.Timedelta(days=max(s.brand_window_days, 56))).date(),
                                  (start - pd.Timedelta(days=1)).date(), client)
-    return brands.payload(fc, lines, test, settings, first_day=max(today, start), shares_end=start,
+    return brands.payload(fc, lines, test, s, first_day=max(today, start), shares_end=start,
                           model_version=bundle.model_version)
 
 

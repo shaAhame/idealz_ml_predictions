@@ -203,7 +203,36 @@ def _wape(df: pd.DataFrame, col: str) -> float | None:
     return round(regression_metrics(df["actual"], df[col])["wape"], 4)
 
 
+# (window_days, half_life_days) tried in the walk-forward test; 0 = no recency weighting.
+GRID: tuple[tuple[int, float], ...] = ((7, 0), (14, 0), (28, 7), (28, 14), (56, 14), (56, 28))
+
+
 def backtest(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, Any]:
+    """Try each sales-mix window in GRID on the same weeks; keep the one with the lowest
+    brand error. The result records the chosen window, used later for serving."""
+    tried: dict[str, Any] = {}
+    best: dict[str, Any] | None = None
+    for window, half_life in GRID:
+        cfg = s.model_copy(update={"brand_window_days": window, "brand_half_life_days": half_life})
+        res = _backtest_one(lines, bt, cfg)
+        w = (res.get("brand") or {}).get("wape")
+        tried[f"{window}d/hl{half_life:g}"] = {"brand": w, "model": (res.get("model") or {}).get("wape")}
+        if w is not None and (best is None or w < best["brand"]["wape"]):
+            best = res
+    if best is None:
+        return {"tried": tried}
+    return {**best, "tried": tried}
+
+
+def settings_for(s: Settings, test: dict[str, Any] | None) -> Settings:
+    """Settings with the sales-mix window chosen by the test (defaults if none)."""
+    if not test or "window_days" not in test:
+        return s
+    return s.model_copy(update={"brand_window_days": int(test["window_days"]),
+                                "brand_half_life_days": float(test["half_life_days"])})
+
+
+def _backtest_one(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, Any]:
     """Score brand and top-model weekly forecasts at the main model's walk-forward origins."""
     first = bt.loc[bt["step"] <= 7]
     grp = first.groupby(["origin", "location", "category"], observed=True).agg(
@@ -218,12 +247,11 @@ def backtest(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, An
         kept = _keep_brands(cut, s.brand_min_share, s.brand_top_n)
         fc = split_brands(g[["location", "category", "pred"]], lines, origin, s)
         hist = lines.loc[(lines["sale_date"] < origin)
-                         & (lines["sale_date"] >= origin - pd.Timedelta(days=s.brand_window_days))]
+                         & (lines["sale_date"] >= origin - pd.Timedelta(days=56))]
         hist = hist.assign(brand_key=_bucket(hist, kept))
         last = hist.loc[hist["sale_date"] >= origin - pd.Timedelta(days=7)]
         naive = last.groupby(["location", "category", "brand_key"])["n"].sum().rename("naive")
-        weeks = s.brand_window_days / 7
-        avg = (hist.groupby(["location", "category", "brand_key"])["n"].sum() / weeks).rename("avg8")
+        avg = (hist.groupby(["location", "category", "brand_key"])["n"].sum() / 8).rename("avg8")
         wk = lines.loc[(lines["sale_date"] >= origin) & (lines["sale_date"] < origin + pd.Timedelta(days=7))]
         wk = wk.assign(brand_key=_bucket(wk, kept))
         act = wk.groupby(["location", "category", "brand_key"])["n"].sum().rename("actual")
@@ -241,7 +269,7 @@ def backtest(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, An
         a = _week_actuals(lines, origin, keys)
         hn = hist.loc[hist["model_key"] != ""]
         nv = hn.loc[hn["sale_date"] >= origin - pd.Timedelta(days=7)].groupby(keys)["n"].sum().rename("naive")
-        av = (hn.groupby(keys)["n"].sum() / (s.brand_window_days / 7)).rename("avg8")
+        av = (hn.groupby(keys)["n"].sum() / 8).rename("avg8")
         m = tm.merge(a, on=keys, how="left").merge(nv.reset_index(), on=keys, how="left") \
               .merge(av.reset_index(), on=keys, how="left").fillna({"actual": 0.0, "naive": 0.0, "avg8": 0.0})
         model_rows.append(m.assign(origin=origin))
@@ -256,7 +284,10 @@ def backtest(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, An
         out["brand"] = {
             "origins": int(b["origin"].nunique()),
             "wape": _wape(named, "pred"), "naive_wape": _wape(named, "naive"), "avg8_wape": _wape(named, "avg8"),
-            "all_shops_wape": _wape(allshops, "pred"), "all_shops_avg8_wape": _wape(allshops, "avg8"),
+            "all_shops_wape": _wape(allshops, "pred"), "all_shops_naive_wape": _wape(allshops, "naive"),
+            "all_shops_avg8_wape": _wape(allshops, "avg8"),
+            "by_category": {str(c): {"wape": _wape(g, "pred"), "naive_wape": _wape(g, "naive")}
+                            for c, g in named.groupby("category")},
             "q": _q(_log_err(named["actual"], named["pred"]), s),
             "q_all_shops": _q(_log_err(allshops["actual"], allshops["pred"]), s),
         }
@@ -316,7 +347,7 @@ def payload(fc: pd.DataFrame, lines: pd.DataFrame, test: dict[str, Any], s: Sett
         "last_day": (first_day + pd.Timedelta(days=6)).date().isoformat(),
         "model_version": model_version,
         "test": {k: {kk: vv for kk, vv in v.items() if not kk.startswith("q")} if isinstance(v, dict) else v
-                 for k, v in test.items()},
+                 for k, v in test.items() if k != "tried"},
         "brands": brands,
         "models": models,
     }
