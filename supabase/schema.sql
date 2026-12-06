@@ -282,6 +282,16 @@ create table if not exists public.forecast_snapshots (
 create index if not exists idx_forecast_snapshots_date on public.forecast_snapshots (target_metric, forecast_date);
 
 -- -----------------------------------------------------------------------------
+-- brand_forecasts: items sold over the next 7 days split by brand/item and top
+-- model (ml/brands.py), one JSON document per day. Read by dashboard_data().
+-- -----------------------------------------------------------------------------
+create table if not exists public.brand_forecasts (
+  issue_date  date        primary key,          -- first day of the 7-day window
+  payload     jsonb       not null check (jsonb_typeof(payload) = 'object'),
+  created_at  timestamptz not null default now()
+);
+
+-- -----------------------------------------------------------------------------
 -- Views (security_invoker => the caller's RLS applies, not the view owner's)
 -- -----------------------------------------------------------------------------
 -- NOTE: there is no quantity column in the sheet, so `units` = number of line items.
@@ -331,6 +341,7 @@ alter table public.sync_seen_rows     enable row level security;
 alter table public.model_registry     enable row level security;
 alter table public.sales_forecasts    enable row level security;
 alter table public.forecast_snapshots enable row level security;
+alter table public.brand_forecasts    enable row level security;
 
 -- No policies on sales_transactions / sync_seen_rows / model_registry:
 -- anon + authenticated get nothing; service_role bypasses RLS.
@@ -354,6 +365,8 @@ revoke insert, update, delete, truncate on public.sales_forecasts from anon, aut
 revoke all on public.v_daily_sales from anon, authenticated;
 revoke all on public.forecast_snapshots, public.v_forecast_accuracy from anon, authenticated;
 grant all on public.forecast_snapshots to service_role;
+revoke all on public.brand_forecasts from anon, authenticated;   -- only via dashboard_data()
+grant all on public.brand_forecasts to service_role;
 grant select on public.v_forecast_accuracy to service_role;
 revoke all on public.v_latest_forecasts from anon;
 grant select on public.sales_forecasts, public.v_latest_forecasts to authenticated;
@@ -512,7 +525,8 @@ begin
                'value', predicted_value, 'generated_at', generated_at)
              order by forecast_date, location, category)
         from v_latest_forecasts
-       where target_metric = v_target and forecast_date >= v_from), '[]'::jsonb)
+       where target_metric = v_target and forecast_date >= v_from), '[]'::jsonb),
+    'brands', (select payload from brand_forecasts order by issue_date desc limit 1)
   );
 end;
 $$;

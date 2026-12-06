@@ -13,12 +13,22 @@ import pandas as pd
 
 
 class FakeSupabase:
-    def __init__(self, daily: pd.DataFrame | None = None, page_cap: int = 1000) -> None:
+    def __init__(self, daily: pd.DataFrame | None = None, page_cap: int = 1000,
+                 transactions: pd.DataFrame | None = None) -> None:
         self.daily: list[dict[str, Any]] = []
         if daily is not None:
             d = daily.copy()
             d["sale_date"] = d["sale_date"].dt.date.astype(str)
             self.daily = d.to_dict("records")
+        self.transactions: list[dict[str, Any]] = []
+        if transactions is not None:
+            t = transactions.loc[:, ["sale_date", "location", "category", "item", "model"]].copy()
+            t["sale_date"] = pd.to_datetime(t["sale_date"]).dt.date.astype(str)
+            t["id"] = range(1, len(t) + 1)
+            t["deleted_at"] = None
+            self.transactions = t.to_dict("records")
+        self.brand_forecasts: dict[str, dict[str, Any]] = {}
+        self.brands_missing = False
         self.registry: dict[str, dict[str, Any]] = {}
         self.forecasts: dict[tuple[str, ...], dict[str, Any]] = {}
         self.storage: dict[str, bytes] = {}
@@ -53,6 +63,14 @@ class FakeSupabase:
             return httpx.Response(200, content=self.storage[key])
         if path == "/rest/v1/v_daily_sales" and request.method == "GET":
             return self._select(self.daily, params)
+        if path == "/rest/v1/sales_transactions" and request.method == "GET":
+            return self._select(self.transactions, params)
+        if path == "/rest/v1/brand_forecasts" and request.method == "POST":
+            if self.brands_missing:
+                return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"})
+            for row in json.loads(request.content):
+                self.brand_forecasts[row["issue_date"]] = row
+            return httpx.Response(201)
         if path == "/rest/v1/model_registry":
             if request.method == "POST":
                 row = json.loads(request.content)
@@ -118,7 +136,8 @@ class FakeSupabase:
             else:
                 op, val = v.split(".", 1)
                 fn = {"eq": lambda a, b: str(a) == b, "gte": lambda a, b: str(a) >= b,
-                      "lte": lambda a, b: str(a) <= b}[op]
+                      "lte": lambda a, b: str(a) <= b,
+                      "is": lambda a, b: a is None if b == "null" else str(a).lower() == b}[op]
                 out = [r for r in out if fn(r.get(k), val)]
         if order:
             for part in reversed(order.split(",")):

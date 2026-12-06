@@ -38,6 +38,7 @@ from typing import Any
 
 import pandas as pd
 
+from ml import brands
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
 from ml.direct import calibrate_walk_forward, far_frame, far_xy
@@ -219,6 +220,21 @@ def choose_variant(scores: dict[str, dict[str, float | None]]) -> str:
     return best
 
 
+def brand_test(settings: Settings, bt: pd.DataFrame, cutoff: dt.date, client: Any) -> dict[str, Any] | None:
+    """Walk-forward test of the brand / top-model split (ml/brands.py). Never fails training."""
+    try:
+        lines, names = brands.load_lines(settings, None, cutoff, client)
+        log.info("brand and model names", extra=names)  # names only: the repo and its logs are public
+        result = brands.backtest(lines, bt, settings)
+    except Exception as exc:
+        log.warning("brand forecast test failed", extra={"error": str(exc)[:300]})
+        return None
+    pct = {lvl: {k: v for k, v in (result.get(lvl) or {}).items() if not k.startswith("q")}
+           for lvl in ("brand", "model")}
+    log.info("brand forecast test", extra=pct)
+    return result
+
+
 def no_sale_ranges(panel: pd.DataFrame) -> list[str]:
     """Date ranges on which no shop sold anything (zero-filled days in the panel).
 
@@ -340,6 +356,8 @@ def run_training(
         intervals = compute_intervals(bt, settings.interval_low, settings.interval_high)
         intervals["coverage_d1_7"] = coverage(bt, intervals)
         metrics["intervals"] = intervals
+        if target == "units" and settings.brand_forecast:
+            metrics["brand"] = brand_test(settings, bt, cutoff, client)
 
         # ---------------- champion vs challenger on the same unseen days ----------------
         registry = ModelRegistry(client, settings.model_bucket) if (upload and client) else None

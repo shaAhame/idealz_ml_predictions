@@ -20,10 +20,10 @@ PATCH_TARGETS = ["ml.supabase_client", "ml.train", "ml.predict_batch", "ml.regis
 
 
 @pytest.fixture
-def fake(env: pytest.MonkeyPatch, sample_daily: pd.DataFrame, tmp_path: Path) -> FakeSupabase:
+def fake(env: pytest.MonkeyPatch, sample_daily: pd.DataFrame, sample_tx: pd.DataFrame, tmp_path: Path) -> FakeSupabase:
     import importlib
 
-    fake = FakeSupabase(sample_daily)
+    fake = FakeSupabase(sample_daily, transactions=sample_tx)
 
     def factory(settings: Settings) -> SupabaseClient:
         url, key = settings.require_supabase()
@@ -161,3 +161,35 @@ def test_unmigrated_database_does_not_break_forecasts(fake: FakeSupabase, tmp_pa
     assert predict_batch.main([]) == 0
     assert len(fake.forecasts) == 8 * 14 and not fake.snapshots
     assert monitor.main() == 0
+
+
+def test_items_model_writes_brand_forecast(fake: FakeSupabase, tmp_path: Path, env: pytest.MonkeyPatch) -> None:
+    from ml import predict_batch, train
+
+    env.setenv("TARGET_METRIC", "units")
+    get_settings.cache_clear()
+    assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
+    [entry] = fake.registry.values()
+    test = entry["metrics"]["brand"]
+    assert test["brand"]["origins"] >= 4 and 0 < test["brand"]["wape"] < 1.5
+    assert test["brand"]["q"]["lo"] < test["brand"]["q"]["hi"]
+    assert "model" in test
+
+    get_settings.cache_clear()
+    assert predict_batch.main([]) == 0
+    [doc] = fake.brand_forecasts.values()
+    p = doc["payload"]
+    assert doc["issue_date"] == p["first_day"]
+    assert {(b["location"], b["category"]) for b in p["brands"]} >= {("*", "*")}
+    # the split adds up to the shop x category forecast of the same 7 days
+    fc = pd.DataFrame(list(fake.forecasts.values()))
+    week = fc.loc[(fc["forecast_date"] >= p["first_day"]) & (fc["forecast_date"] <= p["last_day"])]
+    total = sum(b["units"] for b in p["brands"] if b["location"] == "*" and b["category"] == "*")
+    assert total == pytest.approx(week["predicted_value"].sum(), rel=0.01)
+    assert all(b["lo"] <= b["units"] <= b["hi"] for b in p["brands"] if b["lo"] is not None)
+    assert p["models"] and all(m["category"] == "PHONES" for m in p["models"])
+    assert "q" not in p["test"]["brand"]                 # ranges' internals stay out of the page
+
+    fake.brands_missing = True                             # database not migrated yet: still green
+    get_settings.cache_clear()
+    assert predict_batch.main([]) == 0

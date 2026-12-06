@@ -106,6 +106,15 @@ begin
   assert (l->>'week_total_weeks')::int >= 2 and (l->>'alert')::boolean, 'alert raised ' || l;
 end $$;
 
+-- 5c. Brand forecasts: one JSON document per day, newest shown on the dashboard
+insert into brand_forecasts(issue_date, payload) values
+  ('2026-12-01', '{"first_day": "2026-12-01", "brands": []}'),
+  ('2026-12-02', '{"first_day": "2026-12-02", "brands": [{"name": "APPLE", "units": 5}]}');
+do $$ begin
+  begin insert into brand_forecasts(issue_date, payload) values ('2026-12-03', '[]');
+        raise exception 'array payload accepted'; exception when check_violation then null; end;
+end $$;
+
 -- 6. RLS: anon sees nothing, cannot call RPCs; authenticated reads forecasts only
 set local role anon;
 do $$ begin
@@ -119,6 +128,7 @@ do $$ begin
   begin perform 1 from v_daily_sales; raise exception 'auth read daily view'; exception when insufficient_privilege then null; end;
   begin perform 1 from sales_transactions; raise exception 'auth read tx'; exception when insufficient_privilege then null; end;
   begin perform 1 from forecast_snapshots; raise exception 'auth read snapshots'; exception when insufficient_privilege then null; end;
+  begin perform 1 from brand_forecasts; raise exception 'auth read brands'; exception when insufficient_privilege then null; end;
   begin perform live_accuracy('revenue', 28); raise exception 'auth called live_accuracy'; exception when insufficient_privilege then null; end;
 end $$;
 reset role;
@@ -140,6 +150,7 @@ begin
   assert jsonb_typeof(d->'actuals') = 'array' and jsonb_typeof(d->'forecasts') = 'array', 'arrays';
   assert (d->'model'->>'model_version') = 'v2', 'production model';
   assert (d->'live'->>'alert')::boolean, 'dashboard sees the live alert';
+  assert d->'brands'->>'first_day' = '2026-12-02', 'newest brand forecast ' || coalesce(d->>'brands', 'null');
 end $$;
 select set_config('request.jwt.claims', '{"email":"stranger@example.com","role":"authenticated"}', true);
 do $$ begin

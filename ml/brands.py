@@ -1,0 +1,322 @@
+"""Items-sold forecast split by brand/item and by top model.
+
+Method ("top-down shares"): the items-sold model forecasts each shop x category. Each
+brand gets that forecast x its recent share of the group's line items (last
+`window_days`, recent weeks weighted more with a `half_life_days` half-life). Top models
+get their share of the category total over all shops. The split always adds up to the
+shop x category forecast, so the numbers stay consistent with the rest of the dashboard.
+
+Tested walk-forward on the same weekly origins as the main model: shares only use days
+before each origin, and the group forecast is the main model's own walk-forward
+forecast. Compared with two simple guesses (last week; average of the last 8 weeks).
+
+Privacy: the repository is public, so logs only carry names and percentages, never
+sales counts per brand or model.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import logging
+import re
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from ml.config import Settings
+from ml.data_loader import DataError, load_transactions_csv
+from ml.intervals import apply_range
+from ml.metrics import regression_metrics
+from ml.supabase_client import SupabaseClient
+
+log = logging.getLogger("ml.brands")
+
+OTHER = "OTHER"
+ALL = "*"
+UNKNOWN = "UNKNOWN"
+LINE_COLUMNS = ["sale_date", "location", "category", "brand_key", "brand", "model_key", "model", "n"]
+
+
+# ----------------------------------------------------------------------------
+# Names
+# ----------------------------------------------------------------------------
+def norm_key(value: Any) -> str:
+    """"iPhone 15 Pro", "IPHONE15PRO" and " iphone-15 pro " -> "IPHONE15PRO"."""
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def _clean(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().upper()
+
+
+def lines_from_transactions(tx: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Daily line-item counts per shop, category, brand/item and model, plus a report
+    of spellings that were merged and names that look alike (names only)."""
+    if tx.empty:
+        return pd.DataFrame(columns=LINE_COLUMNS), {"brands": 0, "models": 0, "merged": [], "look_alike": []}
+    df = pd.DataFrame({
+        "sale_date": pd.to_datetime(tx["sale_date"]).dt.normalize().astype("datetime64[ns]"),
+        "location": tx["location"].map(_clean),
+        "category": tx["category"].map(_clean),
+        "brand_raw": tx.get("item", pd.Series("", index=tx.index)).map(_clean),
+        "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(_clean),
+    })
+    df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
+    df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)
+    df["model_key"] = df["model_raw"].map(norm_key)
+
+    def display(key_col: str, raw_col: str) -> pd.Series:
+        top = df.groupby([key_col, raw_col]).size().reset_index(name="c")
+        top = top.sort_values(["c", raw_col], ascending=[False, True]).drop_duplicates(key_col)
+        return top.set_index(key_col)[raw_col]
+
+    brand_name = display("brand_key", "brand_raw")
+    model_name = display("model_key", "model_raw")
+    df["brand"] = df["brand_key"].map(brand_name)
+    df["model"] = df["model_key"].map(model_name)
+
+    lines = (df.groupby(["sale_date", "location", "category", "brand_key", "brand", "model_key", "model"],
+                        observed=True).size().reset_index(name="n"))
+    return lines[LINE_COLUMNS], name_report(df)
+
+
+def name_report(df: pd.DataFrame, limit: int = 25) -> dict[str, Any]:
+    merged = []
+    for col, raw in (("brand_key", "brand_raw"), ("model_key", "model_raw")):
+        spellings = df.loc[df[col] != ""].groupby(col)[raw].unique()
+        merged += [sorted(v) for v in spellings if len(v) > 1]
+    keys = sorted(k for k in df["brand_key"].unique() if k and k != UNKNOWN)
+    look_alike = []
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            if min(len(a), len(b)) >= 4 and abs(len(a) - len(b)) <= 2 \
+                    and difflib.SequenceMatcher(None, a, b).ratio() >= 0.84:
+                look_alike.append([a, b])
+    return {"brands": len(keys), "models": int(df.loc[df["model_key"] != "", "model_key"].nunique()),
+            "merged": merged[:limit], "merged_total": len(merged),
+            "look_alike": look_alike[:limit], "look_alike_total": len(look_alike)}
+
+
+def load_lines(settings: Settings, start: dt.date | None, end: dt.date,
+               client: SupabaseClient | None = None) -> tuple[pd.DataFrame, dict[str, Any]]:
+    if settings.data_source == "csv":
+        tx = load_transactions_csv(settings.local_data_path)
+        d = pd.to_datetime(tx["sale_date"])
+        keep = d <= pd.Timestamp(end)
+        if start:
+            keep &= d >= pd.Timestamp(start)
+        return lines_from_transactions(tx.loc[keep])
+    if client is None:
+        raise DataError("load_lines needs a Supabase client")
+    filters = [("deleted_at", "is.null"), ("sale_date", f"lte.{end.isoformat()}")]
+    if start:
+        filters.append(("sale_date", f"gte.{start.isoformat()}"))
+    rows = client.select_all("sales_transactions", select="sale_date,location,category,item,model",
+                             filters=filters, order="id.asc")
+    return lines_from_transactions(pd.DataFrame(rows, columns=["sale_date", "location", "category", "item", "model"]))
+
+
+# ----------------------------------------------------------------------------
+# Shares and split
+# ----------------------------------------------------------------------------
+def _window(lines: pd.DataFrame, end: pd.Timestamp, s: Settings) -> pd.DataFrame:
+    """Lines of the `brand_window_days` before `end`, with recency weight `wn`."""
+    end = pd.Timestamp(end)
+    w = lines.loc[(lines["sale_date"] < end) & (lines["sale_date"] >= end - pd.Timedelta(days=s.brand_window_days))]
+    age = (end - w["sale_date"]).dt.days.to_numpy()
+    weight = 0.5 ** (age / s.brand_half_life_days) if s.brand_half_life_days else 1.0
+    return w.assign(wn=w["n"].to_numpy() * weight)
+
+
+def shares(lines: pd.DataFrame, level: list[str], item: list[str], end: pd.Timestamp, s: Settings) -> pd.DataFrame:
+    """Share of each `item` within its `level` group over the window before `end`."""
+    w = _window(lines, end, s)
+    if w.empty:
+        return pd.DataFrame(columns=[*level, *item, "share"])
+    it = w.groupby([*level, *item], observed=True)["wn"].sum().reset_index()
+    tot = w.groupby(level, observed=True)["wn"].sum().rename("tot").reset_index()
+    out = it.merge(tot, on=level)
+    out["share"] = out["wn"] / out["tot"]
+    return out.loc[out["share"] > 0, [*level, *item, "share"]]
+
+
+def _keep_brands(sh: pd.DataFrame, min_share: float, top_n: int) -> pd.DataFrame:
+    """Per shop x category: brands with share >= min_share (top_n at most); the rest -> OTHER."""
+    sh = sh.sort_values("share", ascending=False)
+    rank = sh.groupby(["location", "category"]).cumcount()
+    keep = (sh["share"] >= min_share) & (rank < top_n) & (sh["brand_key"] != UNKNOWN)
+    return sh.assign(group=np.where(keep, sh["brand_key"], OTHER))
+
+
+def _bucket(df: pd.DataFrame, kept: pd.DataFrame) -> pd.Series:
+    """Brand bucket for rows of `df` given the kept brands of each shop x category."""
+    k = kept.loc[kept["group"] != OTHER, ["location", "category", "brand_key"]].assign(_k=True)
+    m = df[["location", "category", "brand_key"]].merge(k, how="left", on=["location", "category", "brand_key"])
+    return pd.Series(np.where(m["_k"].fillna(False).to_numpy(dtype=bool), df["brand_key"].to_numpy(), OTHER),
+                     index=df.index)
+
+
+def split_brands(group_pred: pd.DataFrame, lines: pd.DataFrame, end: pd.Timestamp, s: Settings) -> pd.DataFrame:
+    """group_pred: [location, category, pred] (items over the period) -> per brand bucket."""
+    sh = shares(lines, ["location", "category"], ["brand_key"], end, s)
+    sh = _keep_brands(sh, s.brand_min_share, s.brand_top_n)
+    by = sh.groupby(["location", "category", "group"], observed=True)["share"].sum().reset_index()
+    out = by.merge(group_pred, on=["location", "category"])
+    return out.assign(pred=out["share"] * out["pred"]).rename(columns={"group": "brand_key"})
+
+
+def top_models(lines: pd.DataFrame, end: pd.Timestamp, s: Settings) -> pd.DataFrame:
+    """[category, brand_key, model_key, share] of the top models per category (all shops).
+    The share is of the WHOLE category, so lines without a model still count in the total."""
+    sh = shares(lines, ["category"], ["brand_key", "model_key"], end, s)
+    if sh.empty:
+        return pd.DataFrame(columns=["category", "brand_key", "model_key", "share"])
+    sh = sh.loc[sh["model_key"] != ""].sort_values(["share", "model_key"], ascending=[False, True])
+    return sh.loc[sh.groupby("category").cumcount() < s.top_models].reset_index(drop=True)
+
+
+# ----------------------------------------------------------------------------
+# Walk-forward test
+# ----------------------------------------------------------------------------
+def _week_actuals(lines: pd.DataFrame, origin: pd.Timestamp, keys: list[str]) -> pd.DataFrame:
+    w = lines.loc[(lines["sale_date"] >= origin) & (lines["sale_date"] < origin + pd.Timedelta(days=7))]
+    return w.groupby(keys, observed=True)["n"].sum().rename("actual").reset_index()
+
+
+def _log_err(actual: pd.Series, pred: pd.Series) -> pd.Series:
+    return np.log1p(actual.clip(lower=0)) - np.log1p(pred.clip(lower=0))
+
+
+def _q(err: pd.Series, s: Settings) -> dict[str, float] | None:
+    err = err.dropna()
+    if len(err) < 30:
+        return None
+    return {"lo": round(float(np.quantile(err, s.interval_low)), 4),
+            "hi": round(float(np.quantile(err, s.interval_high)), 4), "n": len(err)}
+
+
+def _wape(df: pd.DataFrame, col: str) -> float | None:
+    if df.empty or df["actual"].sum() <= 0:
+        return None
+    return round(regression_metrics(df["actual"], df[col])["wape"], 4)
+
+
+def backtest(lines: pd.DataFrame, bt: pd.DataFrame, s: Settings) -> dict[str, Any]:
+    """Score brand and top-model weekly forecasts at the main model's walk-forward origins."""
+    first = bt.loc[bt["step"] <= 7]
+    grp = first.groupby(["origin", "location", "category"], observed=True).agg(
+        pred=("y_pred", "sum"), days=("step", "size")).reset_index()
+    grp = grp.loc[grp["days"] == 7]
+    brand_rows, model_rows = [], []
+    for origin_value, g in grp.groupby("origin"):
+        origin = pd.Timestamp(origin_value)
+        cut = shares(lines, ["location", "category"], ["brand_key"], origin, s)
+        if cut.empty:
+            continue
+        kept = _keep_brands(cut, s.brand_min_share, s.brand_top_n)
+        fc = split_brands(g[["location", "category", "pred"]], lines, origin, s)
+        hist = lines.loc[(lines["sale_date"] < origin)
+                         & (lines["sale_date"] >= origin - pd.Timedelta(days=s.brand_window_days))]
+        hist = hist.assign(brand_key=_bucket(hist, kept))
+        last = hist.loc[hist["sale_date"] >= origin - pd.Timedelta(days=7)]
+        naive = last.groupby(["location", "category", "brand_key"])["n"].sum().rename("naive")
+        weeks = s.brand_window_days / 7
+        avg = (hist.groupby(["location", "category", "brand_key"])["n"].sum() / weeks).rename("avg8")
+        wk = lines.loc[(lines["sale_date"] >= origin) & (lines["sale_date"] < origin + pd.Timedelta(days=7))]
+        wk = wk.assign(brand_key=_bucket(wk, kept))
+        act = wk.groupby(["location", "category", "brand_key"])["n"].sum().rename("actual")
+        cells = (fc.set_index(["location", "category", "brand_key"])[["pred"]]
+                 .join([act, naive, avg], how="outer").fillna(0.0).reset_index())
+        cells = cells.merge(g[["location", "category"]], on=["location", "category"])  # groups that were forecast
+        brand_rows.append(cells.assign(origin=origin))
+
+        tm = top_models(lines, origin, s)
+        if tm.empty:
+            continue
+        cat_pred = g.groupby("category")["pred"].sum()
+        tm = tm.assign(pred=tm["share"] * tm["category"].map(cat_pred).fillna(0.0))
+        keys = ["category", "brand_key", "model_key"]
+        a = _week_actuals(lines, origin, keys)
+        hn = hist.loc[hist["model_key"] != ""]
+        nv = hn.loc[hn["sale_date"] >= origin - pd.Timedelta(days=7)].groupby(keys)["n"].sum().rename("naive")
+        av = (hn.groupby(keys)["n"].sum() / (s.brand_window_days / 7)).rename("avg8")
+        m = tm.merge(a, on=keys, how="left").merge(nv.reset_index(), on=keys, how="left") \
+              .merge(av.reset_index(), on=keys, how="left").fillna({"actual": 0.0, "naive": 0.0, "avg8": 0.0})
+        model_rows.append(m.assign(origin=origin))
+
+    out: dict[str, Any] = {"window_days": s.brand_window_days, "half_life_days": s.brand_half_life_days,
+                           "min_share": s.brand_min_share, "top_n": s.brand_top_n, "top_models": s.top_models}
+    if brand_rows:
+        b = pd.concat(brand_rows, ignore_index=True)
+        named = b.loc[b["brand_key"] != OTHER]
+        allshops = named.groupby(["origin", "category", "brand_key"])[["pred", "actual", "naive", "avg8"]].sum() \
+                        .reset_index()
+        out["brand"] = {
+            "origins": int(b["origin"].nunique()),
+            "wape": _wape(named, "pred"), "naive_wape": _wape(named, "naive"), "avg8_wape": _wape(named, "avg8"),
+            "all_shops_wape": _wape(allshops, "pred"), "all_shops_avg8_wape": _wape(allshops, "avg8"),
+            "q": _q(_log_err(named["actual"], named["pred"]), s),
+            "q_all_shops": _q(_log_err(allshops["actual"], allshops["pred"]), s),
+        }
+    if model_rows:
+        m = pd.concat(model_rows, ignore_index=True)
+        out["model"] = {
+            "origins": int(m["origin"].nunique()),
+            "wape": _wape(m, "pred"), "naive_wape": _wape(m, "naive"), "avg8_wape": _wape(m, "avg8"),
+            "q": _q(_log_err(m["actual"], m["pred"]), s),
+        }
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Daily output for the dashboard
+# ----------------------------------------------------------------------------
+def _ranged(units: float, q: dict[str, float] | None) -> dict[str, float | None]:
+    lo, hi = apply_range(units, q)
+    return {"units": round(float(units), 1), "lo": None if lo is None else round(lo, 1),
+            "hi": None if hi is None else round(hi, 1)}
+
+
+def payload(fc: pd.DataFrame, lines: pd.DataFrame, test: dict[str, Any], s: Settings,
+            first_day: pd.Timestamp, shares_end: pd.Timestamp, model_version: str) -> dict[str, Any]:
+    """Brand rows for every filter combination the dashboard offers, plus top models."""
+    first_day = pd.Timestamp(first_day)
+    days = fc.loc[(fc["sale_date"] >= first_day) & (fc["sale_date"] < first_day + pd.Timedelta(days=7))]
+    grp = days.groupby(["location", "category"])["y_pred"].sum().rename("pred").reset_index()
+    split = split_brands(grp, lines, shares_end, s)
+    names = lines.drop_duplicates("brand_key").set_index("brand_key")["brand"]
+    q_cell = (test.get("brand") or {}).get("q")
+    q_all = (test.get("brand") or {}).get("q_all_shops") or q_cell
+    brands: list[dict[str, Any]] = []
+    for loc_all in (False, True):
+        for cat_all in (False, True):
+            keys = [k for k, on in (("location", not loc_all), ("category", not cat_all)) if on]
+            agg = split.groupby([*keys, "brand_key"])["pred"].sum().reset_index()
+            for r in agg.itertuples(index=False):
+                d = r._asdict()
+                brands.append({
+                    "location": d.get("location", ALL), "category": d.get("category", ALL),
+                    "key": d["brand_key"], "name": "Other" if d["brand_key"] == OTHER else names.get(d["brand_key"],
+                                                                                                    d["brand_key"]),
+                    **_ranged(d["pred"], q_cell if not loc_all else q_all)})
+    models: list[dict[str, Any]] = []
+    tm = top_models(lines, shares_end, s)
+    if not tm.empty:
+        cat_pred = grp.groupby("category")["pred"].sum()
+        mnames = lines.drop_duplicates(["brand_key", "model_key"]).set_index(["brand_key", "model_key"])["model"]
+        q_m = (test.get("model") or {}).get("q")
+        for r in tm.itertuples(index=False):
+            units = r.share * float(cat_pred.get(r.category, 0.0))
+            models.append({"category": r.category, "brand": names.get(r.brand_key, r.brand_key),
+                           "name": mnames.get((r.brand_key, r.model_key), r.model_key), **_ranged(units, q_m)})
+    return {
+        "first_day": first_day.date().isoformat(),
+        "last_day": (first_day + pd.Timedelta(days=6)).date().isoformat(),
+        "model_version": model_version,
+        "test": {k: {kk: vv for kk, vv in v.items() if not kk.startswith("q")} if isinstance(v, dict) else v
+                 for k, v in test.items()},
+        "brands": brands,
+        "models": models,
+    }

@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ml import brands
 from ml.config import Settings, get_settings
 from ml.data_loader import SERIES_KEYS, DataError, check_freshness, load_daily_sales
 from ml.features import build_panel
@@ -126,6 +127,35 @@ def write_snapshots(client: SupabaseClient, rows: list[dict[str, object]]) -> bo
         raise
 
 
+BRAND_TABLE = "brand_forecasts"
+
+
+def brand_payload(settings: Settings, bundle: ModelBundle, fc: pd.DataFrame, as_of: dt.date | None,
+                  client: SupabaseClient | None) -> dict[str, object] | None:
+    """Items-sold forecast for the next 7 days split by brand and top model, or None."""
+    test = (bundle.metrics or {}).get("brand")
+    if bundle.target_metric != "units" or not settings.brand_forecast or not test or fc.empty:
+        return None
+    start = fc["sale_date"].min()                      # first day without actuals
+    today = pd.Timestamp(settings.cutoff_date(as_of) + dt.timedelta(days=1))
+    lines, _ = brands.load_lines(settings, (start - pd.Timedelta(days=settings.brand_window_days)).date(),
+                                 (start - pd.Timedelta(days=1)).date(), client)
+    return brands.payload(fc, lines, test, settings, first_day=max(today, start), shares_end=start,
+                          model_version=bundle.model_version)
+
+
+def write_brands(client: SupabaseClient, issue_date: str, payload: dict[str, object]) -> bool:
+    try:
+        client.upsert(BRAND_TABLE, [{"issue_date": issue_date, "payload": payload}], on_conflict="issue_date")
+        return True
+    except SupabaseError as exc:
+        if exc.status == 404:
+            log.warning("brand_forecasts table missing: run the latest supabase/schema.sql to show brands "
+                        "on the dashboard", extra={"error": str(exc)[:200]})
+            return False
+        raise
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--as-of", type=dt.date.fromisoformat, help="pretend today is this date")
@@ -154,16 +184,23 @@ def main(argv: list[str] | None = None) -> int:
     rows = to_rows(fc, bundle, run_id)
     if args.out:
         pd.DataFrame(rows).to_csv(args.out, index=False)
-    snapshots_written = False
+    snapshots_written = brands_written = False
     if not args.dry_run:
         with client_from_settings(settings) as client:
             client.upsert(FORECAST_TABLE, rows, on_conflict=FORECAST_CONFLICT)
             snapshots_written = write_snapshots(client, to_snapshot_rows(fc, bundle))
+            try:
+                bp = brand_payload(settings, bundle, fc, args.as_of, client)
+            except Exception as exc:
+                log.warning("brand forecast failed", extra={"error": str(exc)[:300]})
+                bp = None
+            if bp:
+                brands_written = write_brands(client, str(bp["first_day"]), bp)
     log.info("batch forecast finished", extra={
         "run_id": run_id, "model_version": bundle.model_version, "rows": len(rows),
         "series": int(fc.groupby(SERIES_KEYS).ngroups), "first_date": rows[0]["forecast_date"],
         "last_date": rows[-1]["forecast_date"], "written_to_supabase": not args.dry_run,
-        "snapshots_written": snapshots_written})
+        "snapshots_written": snapshots_written, "brands_written": brands_written})
     return 0
 
 

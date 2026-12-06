@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     far_model: bool = True
     # Scale forecasts by the actual/forecast ratio measured in the walk-forward test.
     calibrate: bool = True
+    # Items-sold forecast split by brand/item and top model (see ml/brands.py).
+    brand_forecast: bool = True
+    brand_window_days: int = 56
+    brand_half_life_days: float = 28.0
+    brand_min_share: float = 0.03
+    brand_top_n: int = 10
+    top_models: int = 10
     holiday_country: str | None = "LK"  # python-holidays code; "" disables holiday features
     random_seed: int = 42
 

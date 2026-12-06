@@ -28,6 +28,11 @@ def sample_daily(sample_csv: Path) -> pd.DataFrame:
     return normalise_daily(aggregate_daily(load_transactions_csv(sample_csv)))
 
 
+@pytest.fixture(scope="session")
+def sample_tx(sample_csv: Path) -> pd.DataFrame:
+    return load_transactions_csv(sample_csv)
+
+
 @pytest.fixture
 def csv_settings(sample_csv: Path, tmp_path: Path) -> Settings:
     return Settings(_env_file=None, data_source="csv", local_data_path=sample_csv,
