@@ -256,13 +256,33 @@ DEFAULT_RULES = pd.DataFrame([
     ("colour", "BURUG", "BURGUNDY", 20), ("colour", "BURHUN", "BURGUNDY", 20),
     ("colour", "COBLAT", "COBALT VIOLET", 20), ("colour", "COBLET", "COBALT VIOLET", 20),
     ("colour", "COBALT", "COBALT VIOLET", 30), ("colour", "DEEEP", "DEEP BLUE", 20),
-    ("colour", "COSMIC", "COSMIC ORANGE", 20), ("colour", "GALCIER", "GLACIER", 20),
+    ("colour", "COSMIC", "COSMIC ORANGE", 20), ("colour", "GALCIER", "GLACIER BLUE", 20),
+    ("colour", "GLACIER", "GLACIER BLUE", 20),                       # owner 15 Dec: same colour
     ("colour", "BUE", "BLUE", 90), ("colour", "BLC", "BLACK", 90),
     # same model, different wording
     ("model", "IPAD+A16", "IPAD A16", 20), ("model", "PENCIL+USB", "PENCIL USB-C", 20),
     ("model", "PENCIL+TYPEC", "PENCIL USB-C", 20), ("model", "IPHONE+AIR", "IPHONE AIR", 20),
     ("model", "PEAK+50", "PEAK 5.0", 20),
 ], columns=RULE_COLUMNS)
+
+
+# Short colour names that mean a specific colour on one model only (owner, 15 Dec 2026):
+# (model, colour as typed, colour it means). Exact matches, after all other clean-up.
+MODEL_COLOURS: list[tuple[str, str, str]] = [
+    ("IPHONE 17 PRO", "BLUE", "DEEP BLUE"), ("IPHONE 17 PRO MAX", "BLUE", "DEEP BLUE"),
+    ("IPHONE 17 PRO", "ORANGE", "COSMIC ORANGE"), ("IPHONE 17 PRO MAX", "ORANGE", "COSMIC ORANGE"),
+    ("IPHONE 17", "BLUE", "MIST BLUE"),
+]
+
+
+def apply_model_colours(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    lookup = {(norm_key(m), norm_key(c)): target for m, c, target in MODEL_COLOURS}
+    mk = df["model_raw"].map(norm_key)
+    ck = df["col_raw"].map(norm_key)
+    new = [lookup.get((m, c), cur) for m, c, cur in zip(mk, ck, df["col_raw"], strict=True)]
+    return df.assign(col_raw=new)
 
 
 def merge_rules(table: pd.DataFrame | None) -> pd.DataFrame:
@@ -309,6 +329,7 @@ def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None,
     df["model_raw"] = [brand_model(norm_key(b), m) for b, m in zip(df["brand_raw"], df["model_raw"], strict=True)]
     if rules is not None and not rules.empty:   # model rules again, now that brand prefixes are in
         df = apply_rules(df, rules.loc[rules["field"] == "model"])
+        df = apply_model_colours(df)
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
     df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)
     df["model_key"] = df["model_raw"].map(norm_key)

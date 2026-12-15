@@ -300,3 +300,17 @@ def test_redmi_and_samsung_models_from_the_brand_column() -> None:
     ])
     lines, _ = brands.lines_from_transactions(tx, rules=brands.merge_rules(None))
     assert set(lines["model"]) == {"REDMI NOTE 15", "REDMI 15C", "REDMI A7 PRO", "GALAXY A16", "GALAXY A16 5G"}
+
+
+def test_glacier_and_model_specific_colours() -> None:
+    rows = [("IPHONE 18 PRO MAX", "GLACIER"), ("IPHONE 18 PRO", "GALCIER"), ("IPHONE 18 PRO", "GLACIER BLUE"),
+            ("IPHONE 17 PRO", "BLUE"), ("IPHONE 17 PRO MAX", "ORANGE"),
+            ("APPLE IPHONE 17 PRO MAX 256GB - BLUE", "BLUE"),
+            ("IPHONE 17", "BLUE"), ("IPHONE 16", "BLUE"), ("IPHONE 17 PRO", "SILVER")]
+    tx = pd.DataFrame([{"sale_date": "2026-12-01", "location": "A", "category": "DEVICE", "item": "APPLE",
+                        "model": m, "capacity": "", "colour": c} for m, c in rows])
+    lines, _ = brands.lines_from_transactions(tx, rules=brands.merge_rules(None))
+    got = lines.groupby("model")["col"].apply(lambda s: sorted(set(s))).to_dict()
+    assert got == {"IPHONE 18 PRO MAX": ["GLACIER BLUE"], "IPHONE 18 PRO": ["GLACIER BLUE"],
+                   "IPHONE 17 PRO": ["DEEP BLUE", "SILVER"], "IPHONE 17 PRO MAX": ["COSMIC ORANGE", "DEEP BLUE"],
+                   "IPHONE 17": ["MIST BLUE"], "IPHONE 16": ["BLUE"]}
