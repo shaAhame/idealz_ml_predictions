@@ -52,6 +52,7 @@ docs/DEPLOYMENT.md                Render / Cloud Run / Railway
 docs/VERIFICATION.md              Step-by-step verification checklist
 docs/DASHBOARD.md                 Phone-friendly dashboard on GitHub Pages (setup + privacy)
 docs/EVENTS_AND_NAME_FIXES.md      Events tab (promotions, launches, bulk orders, closures) and spelling fixes
+docs/ON_TIME_SCHEDULE.md           Start training/forecasts on time from Apps Script (GitHub's schedule runs late)
 dashboard/index.html              The dashboard page (no data or secrets inside)
 .github/workflows/dashboard.yml   Publishes the dashboard to GitHub Pages
 ```

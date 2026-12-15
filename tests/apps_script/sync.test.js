@@ -122,15 +122,27 @@ function makeContext(ss, db, props) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => { ctx.__propReads = (ctx.__propReads || 0) + 1; return k in props ? props[k] : null; } }) },
     Session: { getScriptTimeZone: () => (props.__scriptTz === undefined ? 'Asia/Colombo' : props.__scriptTz) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
-    UrlFetchApp: { fetch: (url, opts) => db.handle(url, opts) },
+    UrlFetchApp: {
+      fetch: (url, opts) => (url.startsWith('https://api.github.com/') ? ctx.__github(url, opts) : db.handle(url, opts)),
+    },
+    __githubCalls: [],
+    __githubStatus: 204,
+    __github(url, opts) {
+      ctx.__githubCalls.push({ url, method: opts.method, headers: opts.headers, body: opts.payload ? JSON.parse(opts.payload) : null });
+      const code = typeof ctx.__githubStatus === 'function' ? ctx.__githubStatus(url, opts) : ctx.__githubStatus;
+      const body = url.includes('/dispatches') ? '' : JSON.stringify({ name: 'ml-pipeline', state: 'active' });
+      return { getResponseCode: () => code, getContentText: () => (code < 300 ? body : '{"message":"Bad credentials"}') };
+    },
     ScriptApp: {
+      WeekDay: { MONDAY: 'MONDAY' },
       __triggers: [],
       getProjectTriggers() { return this.__triggers; },
       deleteTrigger(t) { this.__triggers = this.__triggers.filter((x) => x !== t); },
       newTrigger(fn) {
         const self = this; const t = { getHandlerFunction: () => fn };
         const chain = { timeBased: () => chain, everyMinutes: (m) => { t.minutes = m; return chain; },
-                        everyDays: () => chain, atHour: () => chain, create: () => { self.__triggers.push(t); return t; } };
+                        everyDays: (n) => { t.everyDays = n; return chain; }, onWeekDay: (w) => { t.weekDay = w; return chain; },
+                        atHour: (h) => { t.hour = h; return chain; }, create: () => { self.__triggers.push(t); return t; } };
         return chain;
       },
     },
@@ -140,6 +152,7 @@ function makeContext(ss, db, props) {
       formatDate: (d, tz, pattern) => {
         if (typeof tz !== 'string' || !tz) throw new Error('Invalid argument: timeZone. Should be of type: String');
         if (pattern === 'yyyy') return String(d.getUTCFullYear());
+        if (pattern === 'u') { const wd = new Date(d.getTime() + 330 * 60000).getUTCDay(); return String(wd === 0 ? 7 : wd); }
         assert.strictEqual(pattern, 'yyyy-MM-dd'); return fmt(d, tz);
       },
       computeDigest: (_alg, s) => Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
@@ -149,7 +162,7 @@ function makeContext(ss, db, props) {
     Date, Math, JSON, Number, String, Object, Array, Error, isFinite, isNaN, parseInt, parseFloat, RegExp,
   };
   vm.createContext(ctx);
-  for (const f of ['sync_to_supabase.gs', 'history_import.gs', 'events.gs']) {
+  for (const f of ['sync_to_supabase.gs', 'history_import.gs', 'events.gs', 'github_trigger.gs']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../apps_script', f), 'utf8'), ctx);
   }
   ctx.__logs = logs;
@@ -470,6 +483,60 @@ test('syncEvents sends valid rows and reports bad ones by row number', () => {
   assert.strictEqual(res.events, 2);
   assert.strictEqual(res.skipped, 3);
   assert.match(res.errors.join(' | '), /row 5: End date is before Date \| row 6: Type must be one of .* \| row 7: Date is empty/);
+});
+
+function ghCtx(extraProps = {}) {
+  const ss = new FakeSpreadsheet(); const db = new FakeSupabase();
+  ss.sheets.Sales = new FakeSheet('Sales', [HEADER.slice(), ...sampleRows()]);
+  return makeContext(ss, db, { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_x',
+                               GITHUB_TOKEN: 'github_pat_test', ...extraProps });
+}
+
+test('github triggers: Monday 02:00 training, daily 03:00 forecast, no duplicates', () => {
+  const ctx = ghCtx();
+  ctx.setupGithubTriggers();
+  ctx.setupGithubTriggers();
+  const t = ctx.ScriptApp.__triggers;
+  assert.deepStrictEqual(t.map((x) => [x.getHandlerFunction(), x.weekDay || null, x.everyDays || null, x.hour]),
+                         [['runWeeklyTraining', 'MONDAY', null, 2], ['runDailyForecast', null, 1, 3]]);
+  assert.throws(() => ghCtx({ GITHUB_TOKEN: '' }).setupGithubTriggers(), /GITHUB_TOKEN is missing/);
+});
+
+test('github: weekly run syncs first, then starts train-and-forecast with the token', () => {
+  const ctx = ghCtx();
+  const res = ctx.runWeeklyTraining();
+  assert.strictEqual(res.started, 'train-and-forecast');
+  const [call] = ctx.__githubCalls;
+  assert.strictEqual(call.url, 'https://api.github.com/repos/shaAhame/idealz_ml_predictions/actions/workflows/ml_pipeline.yml/dispatches');
+  assert.strictEqual(call.method, 'post');
+  assert.strictEqual(call.headers.Authorization, 'Bearer github_pat_test');
+  assert.deepStrictEqual(call.body, { ref: 'main', inputs: { task: 'train-and-forecast', promote: 'auto' } });
+  assert.ok(ctx.__logs.some((l) => /Started ml_pipeline.yml \(train-and-forecast\)/.test(l)));
+});
+
+test('github: daily run is forecast-only and skips Mondays', () => {
+  const RealDate = Date;
+  const at = (iso) => { const fixed = new RealDate(iso); return class extends RealDate { constructor(...a) { super(...(a.length ? a : [fixed])); } }; };
+  let ctx = ghCtx(); ctx.Date = at('2026-12-15T21:40:00Z');           // Wed 03:10 Colombo
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../apps_script/github_trigger.gs'), 'utf8'), ctx);
+  assert.strictEqual(ctx.runDailyForecast().started, 'forecast-only');
+  assert.strictEqual(ctx.__githubCalls[0].body.inputs.task, 'forecast-only');
+  ctx = ghCtx(); ctx.Date = at('2026-12-13T21:40:00Z');               // Mon 03:10 Colombo
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../apps_script/github_trigger.gs'), 'utf8'), ctx);
+  assert.strictEqual(ctx.runDailyForecast(), null);
+  assert.strictEqual(ctx.__githubCalls.length, 0);
+});
+
+test('github: clear errors for a bad token, retries on 5xx', () => {
+  let ctx = ghCtx(); ctx.__githubStatus = 401;
+  assert.throws(() => ctx.runWeeklyTraining(), /refused the token \(401\)/);
+  ctx = ghCtx(); ctx.__githubStatus = 404;
+  assert.throws(() => ctx.testGithubConnection(), /Actions: Read and write/);
+  ctx = ghCtx(); let n = 0; ctx.__githubStatus = () => (++n < 3 ? 502 : 204);
+  assert.strictEqual(ctx.runWeeklyTraining().started, 'train-and-forecast');
+  assert.strictEqual(n, 3);
+  ctx = ghCtx();
+  assert.deepStrictEqual({ ...ctx.testGithubConnection() }, { name: 'ml-pipeline', state: 'active' });
 });
 
 console.log(`\n${passed} Apps Script tests passed`);

@@ -51,10 +51,16 @@ env:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read     # to see whether an on-time run (started from Apps Script) already succeeded
+      contents: read
     outputs:
       train: ${{ steps.plan.outputs.train }}
+      run: ${{ steps.plan.outputs.run }}
     steps:
       - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             [ "${{ inputs.task }}" = "train-and-forecast" ] && t=true || t=false
@@ -63,12 +69,25 @@ jobs:
           else
             t=false
           fi
+          # GitHub's schedule is only a backup for the on-time start from Apps Script
+          # (apps_script/github_trigger.gs): skip it when such a run already succeeded.
+          run=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            since=$(date -u -d '-12 hours' +%Y-%m-%dT%H:%M:%SZ)
+            n=$(gh run list -R "${{ github.repository }}" --workflow ml_pipeline.yml --event workflow_dispatch \
+                  --status success --created ">=$since" --json databaseId --jq 'length' 2>/dev/null || echo 0)
+            if [ "${n:-0}" -gt 0 ]; then
+              run=false
+              echo "Skipping: an on-time run already succeeded in the last 12 hours."
+            fi
+          fi
           echo "train=$t" >> "$GITHUB_OUTPUT"
-          echo "Plan: train=$t (event=${{ github.event_name }}, schedule='${{ github.event.schedule }}')"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Plan: run=$run train=$t (event=${{ github.event_name }}, schedule='${{ github.event.schedule }}')"
 
   train:
     needs: plan
-    if: needs.plan.outputs.train == 'true'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.train == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -106,7 +125,7 @@ jobs:
   forecast:
     needs: [plan, train]
     # Run after training (if any). Skipped training is fine; failed training is not.
-    if: ${{ always() && needs.plan.result == 'success' && (needs.train.result == 'success' || needs.train.result == 'skipped') }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && (needs.train.result == 'success' || needs.train.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
@@ -150,6 +169,9 @@ jobs:
     # Live accuracy check on forecasts actually issued. Red = accuracy dropped well below
     # what testing promised (GitHub e-mails you per your notification settings).
     needs: forecast
+    # always(): also on forecast-only days (train is skipped then, which would
+    # otherwise skip every job after it).
+    if: ${{ always() && needs.forecast.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production
