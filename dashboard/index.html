@@ -722,7 +722,7 @@
       barRows(bars, rows);
       const models = (p.models || []).filter((x) => x.category === cat)
         .sort((a, b) => b.units - a.units).slice(0, 10)
-        .map((x) => ({ ...x, label: `${x.brand} · ${x.name}`,
+        .map((x) => ({ ...x, label: x.name,
                        splits: [["Storage", x.storage], ["Colour", x.colour]] }));
       if (models.length) {
         block.append(el("h3", { class: "subhead" }, "Top models · all shops"));

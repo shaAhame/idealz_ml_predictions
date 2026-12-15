@@ -134,6 +134,9 @@ end $$;
 insert into name_fixes(field, wrong_key, wrong_name, correct_name) values ('colour', 'GALCIER', 'GALCIER', 'GLACIER');
 do $$ begin
   assert (select apply from name_fixes) = false, 'suggestions start unapplied';
+  assert (select replace_with from name_rules where field = 'colour' and contains = 'DESERT') = 'DESERT TITANIUM',
+         'owner rules are seeded';
+  assert (select count(*) from name_rules) >= 14, 'all seeded rules';
 end $$;
 
 -- 6. RLS: anon sees nothing, cannot call RPCs; authenticated reads forecasts only
@@ -152,6 +155,7 @@ do $$ begin
   begin perform 1 from brand_forecasts; raise exception 'auth read brands'; exception when insufficient_privilege then null; end;
   begin perform 1 from sales_events; raise exception 'auth read events'; exception when insufficient_privilege then null; end;
   begin perform 1 from name_fixes; raise exception 'auth read name fixes'; exception when insufficient_privilege then null; end;
+  begin perform 1 from name_rules; raise exception 'auth read name rules'; exception when insufficient_privilege then null; end;
   begin perform replace_events('[]'); raise exception 'auth replaced events'; exception when insufficient_privilege then null; end;
   begin perform live_accuracy('revenue', 28); raise exception 'auth called live_accuracy'; exception when insufficient_privilege then null; end;
 end $$;

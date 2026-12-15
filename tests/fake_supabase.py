@@ -31,6 +31,7 @@ class FakeSupabase:
             self.transactions = t.to_dict("records")
         self.events: list[dict[str, Any]] | None = None   # None = table not created yet (404)
         self.name_fixes: dict[tuple[str, str], dict[str, Any]] = {}
+        self.name_rules: list[dict[str, Any]] | None = None   # None = table not created yet (404)
         self.brand_forecasts: dict[str, dict[str, Any]] = {}
         self.brands_missing = False
         self.registry: dict[str, dict[str, Any]] = {}
@@ -73,6 +74,10 @@ class FakeSupabase:
             if self.events is None:
                 return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"})
             return self._select([{**e, "id": i + 1} for i, e in enumerate(self.events)], params)
+        if path == "/rest/v1/name_rules" and request.method == "GET":
+            if self.name_rules is None:
+                return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table"})
+            return self._select([{"active": True, "priority": 100, **r} for r in self.name_rules], params)
         if path == "/rest/v1/name_fixes" and request.method == "GET":
             return self._select(list(self.name_fixes.values()), params)
         if path == "/rest/v1/name_fixes" and request.method == "DELETE":

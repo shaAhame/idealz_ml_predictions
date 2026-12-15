@@ -56,3 +56,38 @@ products: 20W vs 30W, iPhone 16 vs 17, "2X PACK" vs "PACK".
 4. Leave a row unticked to ignore it. Training never overwrites your ticks or edits.
 
 Approved fixes are used in the next forecast run. Your sheet is never changed.
+
+## 3. Name rules (`name_rules` table): "if it contains X, it is always Y"
+
+These are rules for names that should always be grouped together. They are applied
+before everything else in the brand, model, storage and colour forecast. The first set
+came from the owner on 15 Dec 2026:
+
+| field | contains | replace_with |
+|---|---|---|
+| colour | DESERT / DESSERT | DESERT TITANIUM |
+| colour | MIDNIGHT | MIDNIGHT BLACK |
+| item | OEM+LIGHT+1M | APPLE C-C TO LIGHTNING CABLE 1M |
+| item | EARPOD, EAR+POD | APPLE EARPODS |
+| item | PENCIL+TIP | APPLE PENCIL TIPS TYPE C |
+| item | GREEN+4IN1 | GREEN 4 IN 1 PACK |
+| item | 20W / 30W / 40W | APPLE 20W / 30W / 40W ADAPTOR |
+| item | CASE | BACKCASE |
+
+**How matching works:**
+- Spaces and punctuation are ignored, so "EAR PODS" matches EARPOD.
+- Words joined by "+" must all appear.
+- Numbers must match whole: 20W matches "APPLE 20W" but not "120W CHARGER".
+- When several rules match, the lowest `priority` wins.
+
+**To add or change a rule:** open **Supabase → Table Editor → name_rules → Insert row**.
+Set `active` to false to switch a rule off. Rules take effect at the next forecast.
+
+**Model names are cleaned automatically.** The brand, storage, colour and region are
+removed, so "APPLE IPHONE 17 PRO MAX 256GB - SILVER (ZA/A)" becomes **IPHONE 17 PRO MAX**.
+Other examples:
+- "I PHONE" → IPHONE, and "PRO MAC" → PRO MAX;
+- Samsung short names get GALAXY: "A16" → **GALAXY A16**, and "S24 ULTRA" → **GALAXY S24 ULTRA**;
+- the 5G marker is kept.
+
+Storage is cleaned too: region codes and "(EU)" are dropped, and typos like 256GGB and 16/256 are fixed.

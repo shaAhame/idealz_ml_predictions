@@ -98,7 +98,7 @@ def apply_fixes(df: pd.DataFrame, fixes: pd.DataFrame | None) -> pd.DataFrame:
         f = fixes.loc[fixes["field"] == field]
         if f.empty:
             continue
-        clean = {"colour": clean_colour, "capacity": clean_capacity}.get(field, _clean)
+        clean = {"colour": clean_colour, "capacity": clean_capacity, "model": clean_model}.get(field, _clean)
         names = dict(zip(f["wrong_key"], f["correct_name"].map(clean), strict=True))
         hit = df[key].isin(list(names))
         if hit.any():
@@ -139,8 +139,97 @@ def clean_capacity(value: Any) -> str:
     return ("5G " if re.search(r"\b5G\b(?!\s*/)", rest) else "") + size
 
 
-def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
-                            ) -> tuple[pd.DataFrame, dict[str, Any]]:
+_COLOUR_WORDS = {
+    "BLACK", "WHITE", "SILVER", "GOLD", "BLUE", "GREEN", "PINK", "PURPLE", "RED", "YELLOW", "ORANGE", "GREY",
+    "GRAY", "MIDNIGHT", "STARLIGHT", "TITANIUM", "NATURAL", "DESERT", "DESSERT", "COSMIC", "LAVENDER", "SAGE",
+    "MIST", "ULTRAMARINE", "TEAL", "GRAPHITE", "SPACE", "DEEP", "LIGHT", "DARK", "JET", "MINT", "CREAM", "CORAL",
+    "BURGUNDY", "GLACIER", "ICY", "NAVY", "VIOLET", "SKY", "CLOUD", "LIME", "OLIVE", "AWESOME", "PHANTOM", "ONYX",
+}
+_SAMSUNG_SHORT = re.compile(r"^(?:[AMSF]\d{1,3}[A-Z]?|Z ?(?:FOLD|FLIP) ?\d*|NOTE ?\d+)\b")
+
+
+def clean_model(value: Any) -> str:
+    """Just the model: "APPLE IPHONE 17 PRO MAX 256GB - SILVER (ZA/A)" -> "IPHONE 17 PRO MAX",
+    "SAMSUNG A16 4/128 BLACK" -> "GALAXY A16", "I PHONE 15" -> "IPHONE 15", "PRO MAC" -> "PRO MAX".
+    The 5G marker stays (GALAXY A16 5G is its own model)."""
+    s = _clean(value)
+    if not s:
+        return ""
+    s = s.split(" - ", 1)[0]
+    s = _REGION.sub(" ", s)
+    s = _RAM_STORAGE.sub(" ", s)
+    s = _ONE_SIZE.sub(" ", s)
+    s = re.sub(r"^(?:APPLE|SAMSUNG|XIAOMI)\s+", "", re.sub(r"\s+", " ", s).strip())
+    s = re.sub(r"\bI ?PHONE\b", "IPHONE", s)
+    s = re.sub(r"\bPRO ?MAC\b", "PRO MAX", s)
+    words = s.split()
+    while len(words) > 1 and words[-1] in _COLOUR_WORDS:
+        words.pop()
+    s = " ".join(words)
+    if _SAMSUNG_SHORT.match(s):
+        s = "GALAXY " + s
+    return s.strip(" .-/")
+
+
+# ----------------------------------------------------------------------------
+# Owner's name rules (name_rules table): "if the name contains X, it is always Y"
+# ----------------------------------------------------------------------------
+RULE_COLUMNS = ["field", "contains", "replace_with", "priority"]
+
+
+def _term_in(key: str, term: str) -> bool:
+    """`term` inside `key` (both without spaces/punctuation); a number must not be part
+    of a bigger number: "20W" matches "APPLE20WADAPTOR" but not "120WCHARGER"."""
+    start = key.find(term)
+    while start >= 0:
+        end = start + len(term)
+        ok_left = not (term[0].isdigit() and start > 0 and key[start - 1].isdigit())
+        ok_right = not (term[-1].isdigit() and end < len(key) and key[end].isdigit())
+        if ok_left and ok_right:
+            return True
+        start = key.find(term, start + 1)
+    return False
+
+
+def apply_rules(df: pd.DataFrame, rules: pd.DataFrame | None) -> pd.DataFrame:
+    """Replace whole names by the owner's rules (first matching rule by priority).
+    A rule's `contains` may list several words joined by "+" (all must appear)."""
+    if rules is None or rules.empty:
+        return df
+    df = df.copy()
+    for field, (_, raw) in FIX_FIELDS.items():
+        r = rules.loc[rules["field"] == field].sort_values(["priority", "contains"])
+        if r.empty:
+            continue
+        clean = {"colour": clean_colour, "capacity": clean_capacity, "model": clean_model}.get(field, _clean)
+        compiled = [([norm_key(t) for t in str(c).split("+") if norm_key(t)], clean(w))
+                    for c, w in zip(r["contains"], r["replace_with"], strict=True)]
+        mapping = {}
+        for name in df[raw].dropna().unique():
+            key = norm_key(name)
+            for terms, target in compiled:
+                if terms and target and all(_term_in(key, t) for t in terms):
+                    if target != name:
+                        mapping[name] = target
+                    break
+        if mapping:
+            df[raw] = df[raw].replace(mapping)
+    return df
+
+
+def load_rules(client: SupabaseClient) -> pd.DataFrame | None:
+    try:
+        rows = client.select_all("name_rules", select=",".join(RULE_COLUMNS), filters=[("active", "is.true")],
+                                 order="field.asc,priority.asc")
+    except SupabaseError as exc:
+        if exc.status == 404:
+            return None
+        raise
+    return pd.DataFrame(rows, columns=RULE_COLUMNS) if rows else None
+
+
+def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None,
+                            rules: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Daily line-item counts per shop, category, brand/item and model, plus a report
     of spellings that were merged and names that look alike (names only)."""
     if tx.empty:
@@ -150,10 +239,11 @@ def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
         "location": tx["location"].map(_clean),
         "category": tx["category"].map(_clean),
         "brand_raw": tx.get("item", pd.Series("", index=tx.index)).map(_clean),
-        "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(_clean),
+        "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(clean_model),
         "cap_raw": tx.get("capacity", pd.Series("", index=tx.index)).map(clean_capacity),
         "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(clean_colour),
     })
+    df = apply_rules(df, rules)
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
     df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)
     df["model_key"] = df["model_raw"].map(norm_key)
@@ -174,7 +264,11 @@ def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
     df["col"] = df["col_key"].map(display("col_key", "col_raw"))
 
     lines = (df.groupby(LINE_COLUMNS[:-1], observed=True).size().reset_index(name="n"))
-    return lines[LINE_COLUMNS], name_report(df)
+    report = name_report(df)
+    # names only (no counts: the repo's logs are public), most sold first, for reviewing models
+    mod = lines.loc[lines["model_key"] != ""].groupby(["category", "model"])["n"].sum().sort_values(ascending=False)
+    report["top_models"] = [f"{c} | {m}" for c, m in mod.index[:150]]
+    return lines[LINE_COLUMNS], report
 
 
 def name_report(df: pd.DataFrame, limit: int = 25) -> dict[str, Any]:
@@ -211,12 +305,13 @@ def load_lines(settings: Settings, start: dt.date | None, end: dt.date,
     if client is None:
         raise DataError("load_lines needs a Supabase client")
     fixes = load_fixes(client)
+    rules = load_rules(client)
     filters = [("deleted_at", "is.null"), ("sale_date", f"lte.{end.isoformat()}")]
     if start:
         filters.append(("sale_date", f"gte.{start.isoformat()}"))
     cols = ["sale_date", "location", "category", "item", "model", "capacity", "colour"]
     rows = client.select_all("sales_transactions", select=",".join(cols), filters=filters, order="id.asc")
-    return lines_from_transactions(pd.DataFrame(rows, columns=cols), fixes)
+    return lines_from_transactions(pd.DataFrame(rows, columns=cols), fixes, rules)
 
 
 def load_fixes(client: SupabaseClient) -> pd.DataFrame | None:

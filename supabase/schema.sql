@@ -352,6 +352,41 @@ create table if not exists public.name_fixes (
 );
 
 -- -----------------------------------------------------------------------------
+-- name_rules: the owner's "if the name contains X it is always Y" rules for the
+-- brand/model/storage/colour forecast (ml/brands.py apply_rules). Edit them in the
+-- Supabase Table Editor: `contains` may join several words with "+" (all must
+-- appear; spaces and punctuation are ignored; numbers must match whole, so 20W
+-- does not match 120W). The lowest `priority` wins when several rules match.
+-- -----------------------------------------------------------------------------
+create table if not exists public.name_rules (
+  field         text not null check (field in ('item', 'model', 'capacity', 'colour')),
+  contains      text not null check (btrim(contains) <> ''),
+  replace_with  text not null check (btrim(replace_with) <> ''),
+  priority      integer not null default 100,
+  active        boolean not null default true,
+  note          text,
+  updated_at    timestamptz not null default now(),
+  primary key (field, contains)
+);
+
+insert into public.name_rules (field, contains, replace_with, priority, note) values
+  ('colour', 'DESERT',            'DESERT TITANIUM',                 10, 'owner rule 2026-12-15'),
+  ('colour', 'DESSERT',           'DESERT TITANIUM',                 10, 'owner rule 2026-12-15'),
+  ('colour', 'MIDNIGHT',          'MIDNIGHT BLACK',                  10, 'owner rule 2026-12-15'),
+  ('colour', 'MIDNIGT',           'MIDNIGHT BLACK',                  10, 'typo of MIDNIGHT'),
+  ('colour', 'MIDNITE',           'MIDNIGHT BLACK',                  10, 'typo of MIDNIGHT'),
+  ('item',   'OEM+LIGHT+1M',      'APPLE C-C TO LIGHTNING CABLE 1M',  5, 'owner rule 2026-12-15'),
+  ('item',   'EARPOD',            'APPLE EARPODS',                   10, 'owner rule 2026-12-15'),
+  ('item',   'EAR+POD',           'APPLE EARPODS',                   10, 'owner rule 2026-12-15'),
+  ('item',   'PENCIL+TIP',        'APPLE PENCIL TIPS TYPE C',        10, 'owner rule 2026-12-15'),
+  ('item',   'GREEN+4IN1',        'GREEN 4 IN 1 PACK',               10, 'owner rule 2026-12-15'),
+  ('item',   '20W',               'APPLE 20W ADAPTOR',               20, 'owner rule 2026-12-15'),
+  ('item',   '30W',               'APPLE 30W ADAPTOR',               20, 'owner rule 2026-12-15'),
+  ('item',   '40W',               'APPLE 40W ADAPTOR',               20, 'owner rule 2026-12-15'),
+  ('item',   'CASE',              'BACKCASE',                        50, 'owner rule 2026-12-15')
+on conflict (field, contains) do nothing;
+
+-- -----------------------------------------------------------------------------
 -- Views (security_invoker => the caller's RLS applies, not the view owner's)
 -- -----------------------------------------------------------------------------
 -- NOTE: there is no quantity column in the sheet, so `units` = number of line items.
@@ -404,6 +439,7 @@ alter table public.forecast_snapshots enable row level security;
 alter table public.brand_forecasts    enable row level security;
 alter table public.sales_events       enable row level security;
 alter table public.name_fixes         enable row level security;
+alter table public.name_rules         enable row level security;
 
 -- No policies on sales_transactions / sync_seen_rows / model_registry:
 -- anon + authenticated get nothing; service_role bypasses RLS.
@@ -429,8 +465,8 @@ revoke all on public.forecast_snapshots, public.v_forecast_accuracy from anon, a
 grant all on public.forecast_snapshots to service_role;
 revoke all on public.brand_forecasts from anon, authenticated;   -- only via dashboard_data()
 grant all on public.brand_forecasts to service_role;
-revoke all on public.sales_events, public.name_fixes from anon, authenticated;
-grant all on public.sales_events, public.name_fixes to service_role;
+revoke all on public.sales_events, public.name_fixes, public.name_rules from anon, authenticated;
+grant all on public.sales_events, public.name_fixes, public.name_rules to service_role;
 revoke execute on function public.replace_events(jsonb) from public, anon, authenticated;
 grant  execute on function public.replace_events(jsonb) to service_role;
 grant select on public.v_forecast_accuracy to service_role;

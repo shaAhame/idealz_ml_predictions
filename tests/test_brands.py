@@ -208,3 +208,49 @@ def test_no_suggestions_for_whole_product_names_in_short_fields() -> None:
     tx = pd.DataFrame(rows, columns=["sale_date", "location", "category", "item", "model", "capacity", "colour"])
     lines, _ = brands.lines_from_transactions(tx)
     assert brands.suggest_fixes(lines).empty
+
+
+@pytest.mark.parametrize(("raw", "clean"), [
+    ("APPLE IPHONE 17 PRO MAX 256GB - SILVER (ZA/A)", "IPHONE 17 PRO MAX"),
+    ("APPLE IPHONE 17 PRO MAC", "IPHONE 17 PRO MAX"), ("I PHONE 15", "IPHONE 15"), ("iphone 16 pro", "IPHONE 16 PRO"),
+    ("IPHONE 16 PRO MAX DESERT TITANIUM", "IPHONE 16 PRO MAX"), ("IPHONE 15 128GB BLACK", "IPHONE 15"),
+    ("SAMSUNG A16 4/128 BLACK", "GALAXY A16"), ("A16 5G", "GALAXY A16 5G"), ("GALAXY A16", "GALAXY A16"),
+    ("S24 ULTRA", "GALAXY S24 ULTRA"), ("SAMSUNG GALAXY Z FOLD 6", "GALAXY Z FOLD 6"),
+    ("REDMI NOTE 13", "REDMI NOTE 13"), ("XIAOMI REDMI 13C", "REDMI 13C"), ("AIRPODS PRO 3", "AIRPODS PRO 3"),
+    ("", ""), (None, ""),
+])
+def test_clean_model(raw: str | None, clean: str) -> None:
+    assert brands.clean_model(raw) == clean
+
+
+RULES = pd.DataFrame([
+    ("colour", "DESERT", "DESERT TITANIUM", 10), ("colour", "DESSERT", "DESERT TITANIUM", 10),
+    ("colour", "MIDNIGHT", "MIDNIGHT BLACK", 10),
+    ("item", "OEM+LIGHT+1M", "APPLE C-C TO LIGHTNING CABLE 1M", 5), ("item", "EARPOD", "APPLE EARPODS", 10),
+    ("item", "EAR+POD", "APPLE EARPODS", 10), ("item", "PENCIL+TIP", "APPLE PENCIL TIPS TYPE C", 10),
+    ("item", "GREEN+4IN1", "GREEN 4 IN 1 PACK", 10), ("item", "20W", "APPLE 20W ADAPTOR", 20),
+    ("item", "30W", "APPLE 30W ADAPTOR", 20), ("item", "40W", "APPLE 40W ADAPTOR", 20),
+    ("item", "CASE", "BACKCASE", 50),
+], columns=brands.RULE_COLUMNS)
+
+
+@pytest.mark.parametrize(("field", "raw", "out"), [
+    ("colour", "DESERT", "DESERT TITANIUM"), ("colour", "DESSERT TITANIUM", "DESERT TITANIUM"),
+    ("colour", "MIDNIGHT", "MIDNIGHT BLACK"), ("colour", "BLACK", "BLACK"),
+    ("item", "OEM LIGHTING 1M CABLE", "APPLE C-C TO LIGHTNING CABLE 1M"),
+    ("item", "OEM LIGHTNING CABLE 2M", "OEM LIGHTNING CABLE 2M"),          # 2M: the 1M rule does not apply
+    ("item", "APLLE EAR PODS", "APPLE EARPODS"), ("item", "EARPODS TYPE C", "APPLE EARPODS"),
+    ("item", "APPLE PENCIL TIP", "APPLE PENCIL TIPS TYPE C"), ("item", "GREEN 4 IN 1", "GREEN 4 IN 1 PACK"),
+    ("item", "GREEN 4IN1 PACK", "GREEN 4 IN 1 PACK"),
+    ("item", "20W ADAPTER", "APPLE 20W ADAPTOR"), ("item", "APPLE 30 W", "APPLE 30W ADAPTOR"),
+    ("item", "40W", "APPLE 40W ADAPTOR"), ("item", "120W CHARGER", "120W CHARGER"),   # 120W is not 20W
+    ("item", "SILICON CASE", "BACKCASE"), ("item", "CLEAR CASE IPHONE 15", "BACKCASE"),
+    ("item", "TEMPERED", "TEMPERED"),
+])
+def test_owner_name_rules(field: str, raw: str, out: str) -> None:
+    tx = pd.DataFrame([{"sale_date": "2026-12-01", "location": "MARINO", "category": "X",
+                        "item": raw if field == "item" else "APPLE", "model": "IPHONE 16",
+                        "capacity": "", "colour": raw if field == "colour" else ""}])
+    lines, _ = brands.lines_from_transactions(tx, rules=RULES)
+    got = lines.iloc[0]["brand" if field == "item" else "col"]
+    assert got == out
