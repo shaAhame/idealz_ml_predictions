@@ -7,8 +7,8 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src https://*.supabase.co http://127.0.0.1:* http://localhost:*; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
-<meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1a1a19" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eceef4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#06070b" media="(prefers-color-scheme: dark)">
 <title>Idealz · Sales forecast</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/favicon.png">
@@ -18,105 +18,167 @@
 <meta name="apple-mobile-web-app-title" content="Forecast">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <style>
+  /* ------------------------------------------------------------------------
+     Liquid glass: frosted, translucent panels over a soft colour backdrop.
+     Text always sits on a glass layer opaque enough to keep contrast.
+     ------------------------------------------------------------------------ */
   :root {
     color-scheme: light;
-    --page: #f4f3f0; --surface-1: #fcfcfb; --surface-2: #f0efec; --border: #e2e1dc;
-    --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #73726d;
-    --grid: #e7e6e1; --axis: #b7b6b0;
+    --page: #eceef4;
+    --glass: rgba(255, 255, 255, .62);
+    --glass-hi: rgba(255, 255, 255, .88);     /* active pills, thumbs */
+    --glass-rim: rgba(255, 255, 255, .85);    /* bright edge */
+    --glass-edge: rgba(20, 24, 40, .10);      /* hairline outside the rim */
+    --glass-shine: rgba(255, 255, 255, .60);  /* top-left sheen */
+    --shadow: 0 12px 32px -12px rgba(30, 40, 80, .22), 0 2px 6px rgba(30, 40, 80, .06);
+    --blur: saturate(170%) blur(24px);
+    --surface-1: #fbfbfd; --surface-2: rgba(110, 112, 130, .12); --border: rgba(20, 24, 40, .11);
+    --text-primary: #0b0b10; --text-secondary: #45444f; --text-muted: #63626e;
+    --grid: rgba(20, 24, 40, .09); --axis: rgba(20, 24, 40, .30);
     --series-1: #2a78d6;  /* Actual   (categorical slot 1, blue)   */
     --series-2: #eb6834;  /* Forecast (categorical slot 2, orange) */
     --bar: #2a78d6;
-    --warning: #fab219; --critical: #d03b3b;
+    --warning: #fab219; --critical: #d03b3b; --info: #2a78d6;
     --focus: #2a78d6;
-    --radius: 12px;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --radius: 22px;
+    --blob-1: #8db6ff; --blob-2: #cdb8ff; --blob-3: #ffc4a3; --blob-4: #9fe3d1;
+    --blob-opacity: .80;
+    font-family: ui-sans-serif, system-ui, -apple-system, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
-      --page: #111110; --surface-1: #1a1a19; --surface-2: #242422; --border: #31312e;
-      --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #9a9991;
-      --grid: #2c2c29; --axis: #55554f;
-      --series-1: #3987e5; --series-2: #d95926; --bar: #3987e5; --focus: #3987e5;
+      --page: #06070b;
+      --glass: rgba(36, 38, 50, .52);
+      --glass-hi: rgba(255, 255, 255, .17);
+      --glass-rim: rgba(255, 255, 255, .14);
+      --glass-edge: rgba(0, 0, 0, .45);
+      --glass-shine: rgba(255, 255, 255, .09);
+      --shadow: 0 14px 36px -12px rgba(0, 0, 0, .65), 0 2px 6px rgba(0, 0, 0, .3);
+      --surface-1: #1d1e26; --surface-2: rgba(255, 255, 255, .08); --border: rgba(255, 255, 255, .13);
+      --text-primary: #f4f4f7; --text-secondary: #cbcad4; --text-muted: #a3a2ae;
+      --grid: rgba(255, 255, 255, .08); --axis: rgba(255, 255, 255, .30);
+      --series-1: #3987e5; --series-2: #d95926; --bar: #3987e5; --focus: #3987e5; --info: #3987e5;
+      --blob-1: #1d4bb0; --blob-2: #5a2ea6; --blob-3: #8c3a12; --blob-4: #0d6a5a;
+      --blob-opacity: .62;
     }
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--page); color: var(--text-primary); }
-  body { font-size: 15px; line-height: 1.45; -webkit-text-size-adjust: 100%; }
-  .wrap { max-width: 980px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+  html { background: var(--page); }
+  html, body { margin: 0; color: var(--text-primary); }
+  body { font-size: 15px; line-height: 1.45; -webkit-text-size-adjust: 100%; min-height: 100vh; position: relative; }
+  /* the colour backdrop the glass blurs; fixed so it stays put while scrolling (works on iOS too) */
+  body::before {
+    content: ""; position: fixed; inset: -12vmax; z-index: -1; pointer-events: none; opacity: var(--blob-opacity);
+    background:
+      radial-gradient(42vmax 42vmax at 10% 6%,  var(--blob-1), transparent 70%),
+      radial-gradient(38vmax 38vmax at 94% 20%, var(--blob-2), transparent 70%),
+      radial-gradient(46vmax 46vmax at 82% 92%, var(--blob-3), transparent 70%),
+      radial-gradient(40vmax 40vmax at 6% 80%,  var(--blob-4), transparent 70%);
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: max(18px, env(safe-area-inset-top)) 16px 40px; }
   [hidden] { display: none !important; }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 15px; margin: 0 0 2px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -0.02em; font-weight: 700; }
+  h2 { font-size: 16px; margin: 0 0 2px; letter-spacing: -0.01em; }
   .sub { color: var(--text-secondary); font-size: 13px; }
   .muted { color: var(--text-muted); }
-  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+
+  /* the glass material */
+  .card, .glass {
+    background: linear-gradient(150deg, var(--glass-shine), transparent 42%), var(--glass);
+    -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--shadow), 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-shine);
+  }
+  .card { border-radius: var(--radius); padding: 18px; }
   button, select, input { font: inherit; color: inherit; }
   button { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
   /* header */
   .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-  .linkbtn { background: none; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; color: var(--text-secondary); font-size: 13px; white-space: nowrap; }
-  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); }
-  .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); }
+  .linkbtn { border-radius: 999px; padding: 7px 14px; color: var(--text-primary); font-size: 13px; white-space: nowrap; min-height: 36px; }
 
   /* filters */
-  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
-  .filters label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-secondary); flex: 1 1 140px; max-width: 260px; }
-  .filters select { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+  .filters { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; }
+  .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); flex: 1 1 140px; max-width: 260px; }
+  .filters select { border-radius: 14px; padding: 8px 12px; min-height: 42px; appearance: none; -webkit-appearance: none;
+                    background-image: linear-gradient(150deg, var(--glass-shine), transparent 42%), linear-gradient(var(--glass), var(--glass));
+                    -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+                    border: 1px solid var(--glass-rim); box-shadow: 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-shine); }
+  .select-wrap { position: relative; }
+  .select-wrap::after { content: "⌄"; position: absolute; right: 12px; top: 50%; transform: translateY(-62%); color: var(--text-muted); pointer-events: none; font-size: 15px; }
+  .select-wrap select { width: 100%; padding-right: 30px; }
 
   /* sticky controls: forecast switch + section tabs stay on screen while scrolling */
-  .top-actions { display: flex; gap: 6px; }
-  .controls { position: sticky; top: 0; z-index: 5; background: var(--page); margin: 0 -16px 12px;
-              padding: max(8px, env(safe-area-inset-top)) 16px 8px; border-bottom: 1px solid transparent; }
-  .controls.stuck { border-bottom-color: var(--border); }
-  .controls .seg { margin: 0 0 8px; display: flex; }
+  .top-actions { display: flex; gap: 8px; }
+  .controls { position: sticky; top: 0; z-index: 5; margin: 0 -16px 14px;
+              padding: max(10px, env(safe-area-inset-top)) 16px 10px; border-bottom: 1px solid transparent;
+              transition: background .2s, border-color .2s; }
+  .controls.stuck { background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+                    border-bottom-color: var(--glass-rim); box-shadow: 0 8px 24px -16px rgba(0, 0, 0, .35); }
+  .controls .seg { margin: 0 0 10px; display: flex; }
   .controls .seg button { flex: 1; }
   @media (min-width: 700px) { .controls .seg { display: inline-flex; } .controls .seg button { flex: none; } }
-  .jump { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .jump { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding: 2px 1px 4px; }
   .jump::-webkit-scrollbar { display: none; }
-  .jump a { flex: none; text-decoration: none; font-size: 13px; color: var(--text-secondary); padding: 6px 12px;
-            border-radius: 999px; border: 1px solid var(--border); background: var(--surface-1); min-height: 32px; }
-  .jump a.on { background: var(--text-primary); color: var(--page); border-color: var(--text-primary); }
-  #kpis, .section { scroll-margin-top: 112px; }
+  .jump a { flex: none; text-decoration: none; font-size: 13.5px; color: var(--text-primary); padding: 7px 15px; border-radius: 999px; min-height: 34px;
+            background: linear-gradient(150deg, var(--glass-shine), transparent 42%), var(--glass);
+            -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+            border: 1px solid var(--glass-rim); box-shadow: 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-shine); }
+  .jump a.on { background: var(--text-primary); color: var(--page); border-color: transparent; box-shadow: none; }
+  #overview, .section { scroll-margin-top: 124px; }
   #refresh[aria-busy="true"] { opacity: .6; }
 
-  /* colour list under a model, one tap away */
-  details.more { margin: -4px 0 10px; font-size: 12px; }
-  details.more > summary { cursor: pointer; color: var(--text-secondary); list-style: none; display: inline-flex; align-items: center;
-                           gap: 4px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; min-height: 28px; }
-  details.more > summary::-webkit-details-marker { display: none; }
-  details.more > summary::before { content: "▸"; transition: transform .15s; }
-  details.more[open] > summary::before { transform: rotate(90deg); }
-  details.more[open] > .variant { margin-top: 6px; }
+  /* segmented switch: glass track, brighter glass thumb */
+  .seg { display: inline-flex; border-radius: 999px; padding: 4px; margin: 0 0 12px;
+         background: linear-gradient(150deg, var(--glass-shine), transparent 42%), var(--glass);
+         -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+         border: 1px solid var(--glass-rim); box-shadow: 0 0 0 .5px var(--glass-edge), inset 0 1px 0 var(--glass-shine); }
+  .seg button { border: 0; background: transparent; padding: 8px 16px; border-radius: 999px; font-size: 14.5px; color: var(--text-secondary); min-height: 38px; }
+  .seg button[aria-pressed="true"] { background: var(--glass-hi); color: var(--text-primary); font-weight: 650;
+                                     box-shadow: 0 4px 14px -6px rgba(0, 0, 0, .35), inset 0 1px 0 var(--glass-shine); }
+  .seg.small { padding: 3px; margin: 8px 0 4px; }
+  .seg.small button { font-size: 12.5px; padding: 5px 12px; min-height: 30px; }
 
-  .tap-hint { font-size: 12px; color: var(--text-muted); margin: -2px 0 4px; }
+  /* alerts */
+  .alerts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .alert { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: start; border-radius: 18px; padding: 12px 14px; font-size: 14px; line-height: 1.4; }
+  .alert .ic { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 800; color: #fff; }
+  .alert.crit .ic { background: var(--critical); }
+  .alert.warn .ic { background: var(--warning); color: #3b2a00; }
+  .alert.info .ic { background: var(--info); }
+  .alert b { font-weight: 650; }
 
-  /* target switch */
-  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; padding: 3px; background: var(--surface-2); margin: 0 0 12px; }
-  .seg button { border: 0; background: transparent; padding: 8px 14px; border-radius: 8px; font-size: 14px; color: var(--text-secondary); min-height: 36px; }
-  .seg button[aria-pressed="true"] { background: var(--surface-1); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  /* this-week summary */
+  .summary { margin-bottom: 12px; }
+  .summary .eyebrow { font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
+  .summary .headline { font-size: 21px; line-height: 1.3; font-weight: 600; letter-spacing: -0.015em; margin: 6px 0 10px; }
+  .summary .headline b { font-weight: 750; }
+  .summary ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .summary li { display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: 14.5px; color: var(--text-secondary); line-height: 1.4; }
+  .summary li b { color: var(--text-primary); font-weight: 650; }
+  .summary li .ic { font-size: 15px; line-height: 1.3; text-align: center; }
+  .summary .go { margin-top: 12px; display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 8px 14px; font-size: 13.5px; font-weight: 600; min-height: 38px; }
 
   /* KPI tiles */
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  @media (max-width: 520px) { .kpi { padding: 12px; } .kpi .value { font-size: 22px; } .kpi .note { font-size: 12px; } }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  @media (max-width: 520px) { .kpi { padding: 14px; } .kpi .value { font-size: 23px; } .kpi .note { font-size: 12px; } }
   .kpi .label { font-size: 13px; color: var(--text-secondary); }
-  .kpi .value { font-size: 26px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  .kpi .value { font-size: 28px; font-weight: 700; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; margin: 2px 0; }
   .kpi .note { font-size: 13px; color: var(--text-muted); }
-  .delta { font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 
   /* charts */
   .section { margin-bottom: 14px; }
   .chart-head { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-  .legend { display: flex; gap: 14px; font-size: 13px; color: var(--text-secondary); }
+  .legend { display: flex; gap: 14px; font-size: 13px; color: var(--text-secondary); flex-wrap: wrap; }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .legend svg { overflow: visible; }
   .chart { position: relative; width: 100%; touch-action: pan-y; }
   .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
   .chart text { fill: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .tooltip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px;
-             padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.12); min-width: 150px; z-index: 2; }
-  .tooltip .t-date { font-weight: 600; margin-bottom: 4px; }
+  .tooltip { position: absolute; pointer-events: none; border-radius: 14px; padding: 9px 12px; font-size: 13px; min-width: 150px; z-index: 2;
+             background: var(--surface-1); border: 1px solid var(--border); box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .35); }
+  .tooltip .t-date { font-weight: 650; margin-bottom: 4px; }
   .tooltip .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
   .tooltip .key { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
   .sw { width: 14px; height: 0; border-top: 2px solid; display: inline-block; }
@@ -125,7 +187,7 @@
   .range { display: block; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
   .bars .bar-row { display: grid; grid-template-columns: minmax(96px, 42%) 1fr auto; align-items: center; gap: 8px; padding: 6px 0; }
   .bars .bar-name { font-size: 13px; line-height: 1.25; color: var(--text-secondary); overflow-wrap: anywhere; }
-  .bars .bar-track { height: 14px; }
+  .bars .bar-track { height: 14px; border-radius: 0 4px 4px 0; }
   .bars .bar-fill { height: 14px; border-radius: 0 4px 4px 0; background: var(--bar); min-width: 2px; }
   .bars .bar-val { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; min-width: 64px; white-space: nowrap; }
 
@@ -134,26 +196,51 @@
   td + td { white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
   th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
-  tr.weekend td:first-child { color: var(--text-primary); font-weight: 600; }
+  tr.weekend td:first-child { color: var(--text-primary); font-weight: 650; }
+
+  /* stock list */
+  .stock-note { font-size: 13px; color: var(--text-secondary); margin: 8px 0 4px; line-height: 1.45; }
+  .stock-note b { color: var(--text-primary); }
+  .stock { font-size: 13.5px; }
+  .stock th { font-size: 11.5px; line-height: 1.2; vertical-align: bottom; padding: 6px 4px; }
+  .stock td { padding: 7px 4px; }
+  .stock th.keep, .stock td.keep { color: var(--text-primary); font-weight: 650; }
+  .stock th.g14, .stock td.g14 { border-left: 1px solid var(--grid); }
+  .stock tr.model td { font-weight: 650; padding-top: 11px; border-bottom-color: transparent; }
+  .stock tr.model td:first-child { overflow-wrap: anywhere; }
+  .stock tr.sub td { font-size: 12.5px; color: var(--text-secondary); padding-top: 3px; padding-bottom: 3px; border-bottom: 0; font-weight: 400; }
+  .stock tr.sub td:first-child { padding-left: 14px; }
+  .stock tr.sub td.keep { color: var(--text-primary); font-weight: 600; }
+  .stock tr.model.last td { border-bottom: 1px solid var(--grid); padding-bottom: 9px; }
+  .stock tr.last td { border-bottom: 1px solid var(--grid); padding-bottom: 9px; }
+  .stock[data-show="storage"] tr.colour, .stock[data-show="colour"] tr.storage { display: none; }
+  .stock .none td { color: var(--text-muted); font-style: italic; }
 
   /* login */
   .login { max-width: 380px; margin: 12vh auto 0; }
   .login form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
-  .login input { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; background: var(--surface-1); min-height: 44px; }
-  .primary { background: var(--series-1); color: #fff; border: 0; border-radius: 8px; padding: 11px; font-weight: 600; min-height: 44px; }
+  .login input { border: 1px solid var(--glass-rim); border-radius: 14px; padding: 10px 14px; background: var(--glass-hi); min-height: 46px; }
+  .primary { background: var(--series-1); color: #fff; border: 0; border-radius: 999px; padding: 11px; font-weight: 650; min-height: 46px;
+             box-shadow: 0 8px 20px -10px var(--series-1), inset 0 1px 0 rgba(255, 255, 255, .35); }
   .primary[disabled] { opacity: .6; }
   .error { color: var(--critical); font-size: 14px; }
-  .subhead { font-size: 15px; font-weight: 600; margin: 18px 0 2px; }
-  .variant { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin: -2px 0 8px; font-size: 12px; }
-  .variant-label { color: var(--text-muted); min-width: 52px; }
-  .chip { border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; color: var(--text-secondary);
-          font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .subhead { font-size: 15px; font-weight: 650; margin: 18px 0 2px; }
   .cat-block + .cat-block { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 4px; }
-  .cat-title { font-size: 17px; font-weight: 650; margin: 14px 0 0; }
-  #brand-card .note { font-size: 12.5px; color: var(--text-muted); margin-top: 10px; line-height: 1.45; }
+  .cat-title { font-size: 17px; font-weight: 700; margin: 14px 0 0; letter-spacing: -0.01em; }
+  #brand-card .note, #stock-card .note { font-size: 12.5px; color: var(--text-muted); margin-top: 10px; line-height: 1.45; }
   .empty { padding: 24px 8px; text-align: center; color: var(--text-muted); }
-  .foot { font-size: 12px; color: var(--text-muted); margin-top: 18px; }
-  .skeleton { height: 220px; border-radius: 8px; background: var(--surface-2); }
+  .foot { font-size: 12px; color: var(--text-secondary); margin-top: 18px; }
+  .skeleton { height: 220px; border-radius: 14px; background: var(--surface-2); }
+
+  /* no glass where the browser can't blur, or the person asked for less transparency */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    :root { --glass: rgba(255, 255, 255, .92); }
+    @media (prefers-color-scheme: dark) { :root { --glass: rgba(30, 32, 42, .94); } }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    :root { --glass: #fbfbfd; --glass-shine: transparent; --blob-opacity: 0; }
+    @media (prefers-color-scheme: dark) { :root { --glass: #1d1e26; } }
+  }
 </style>
 </head>
 <body>
@@ -190,8 +277,8 @@
       <div class="sub" id="status-line">Loading…</div>
     </div>
     <div class="top-actions">
-      <button class="linkbtn" id="refresh" type="button" aria-label="Refresh data">↻ Refresh</button>
-      <button class="linkbtn" id="signout" type="button">Sign out</button>
+      <button class="linkbtn glass" id="refresh" type="button" aria-label="Refresh data">↻ Refresh</button>
+      <button class="linkbtn glass" id="signout" type="button">Sign out</button>
     </div>
   </div>
 
@@ -201,26 +288,38 @@
       <button type="button" data-target="units" aria-pressed="false">Items sold</button>
     </div>
     <nav class="jump" id="jump" aria-label="Jump to section">
-      <a href="#kpis" data-sec="kpis">Overview</a>
+      <a href="#overview" data-sec="overview">Overview</a>
       <a href="#trend-card" data-sec="trend-card">Trend</a>
       <a href="#split-card" data-sec="split-card">Shops</a>
       <a href="#brand-card" data-sec="brand-card" id="jump-brands" hidden>Brands</a>
+      <a href="#stock-card" data-sec="stock-card" id="jump-stock" hidden>Stock</a>
       <a href="#table-card" data-sec="table-card">Days</a>
     </nav>
   </div>
 
   <div class="filters" id="filters">
-    <label>Location <select id="f-location"></select></label>
-    <label>Category <select id="f-category"></select></label>
+    <label>Location <span class="select-wrap"><select id="f-location"></select></span></label>
+    <label>Category <span class="select-wrap"><select id="f-category"></select></span></label>
   </div>
 
   <div class="error" id="dash-error" role="alert" hidden></div>
+
+  <div id="overview">
+  <div class="alerts" id="alerts" role="status" hidden></div>
+
+  <div class="card summary" id="summary" hidden>
+    <div class="eyebrow" id="summary-when">This week</div>
+    <div class="headline" id="summary-headline"></div>
+    <ul id="summary-points"></ul>
+    <button class="go glass" id="summary-stock" type="button" hidden>📦 Open the stock list →</button>
+  </div>
 
   <div class="kpis" id="kpis">
     <div class="card kpi" id="kpi-next7"><div class="label">Forecast · next 7 days</div><div class="value">—</div><div class="note"></div></div>
     <div class="card kpi" id="kpi-next14"><div class="label">Forecast · next 14 days</div><div class="value">—</div><div class="note"></div></div>
     <div class="card kpi" id="kpi-last7"><div class="label">Actual · last 7 days</div><div class="value">—</div><div class="note"></div></div>
     <div class="card kpi" id="kpi-accuracy"><div class="label">Forecast accuracy</div><div class="value">—</div><div class="note"></div></div>
+  </div>
   </div>
 
   <div class="card section" id="trend-card">
@@ -245,6 +344,14 @@
     <h2>Next 7 days by brand / item</h2>
     <div class="sub" id="brand-sub"></div>
     <div id="brand-blocks"></div>
+  </div>
+
+  <div class="card section" id="stock-card" hidden>
+    <h2>Stock to keep</h2>
+    <div class="sub" id="stock-sub"></div>
+    <div class="stock-note"><b>Sell</b> = the most likely number sold. <b>Keep</b> = enough for a busy week: you won't run out about 8 times in 10.
+      <b>To order: Keep − what's on your shelf.</b></div>
+    <div id="stock-blocks"></div>
   </div>
 
   <div class="card section" id="table-card">
@@ -494,18 +601,6 @@
     if (DATA.latest_sale_date) parts.push(`latest sale ${shortDate(DATA.latest_sale_date)}`);
     const line = $("status-line");
     line.replaceChildren(document.createTextNode(parts.join(" · ")));
-    if (DATA.live && DATA.live.alert) {
-      const b = el("span", { class: "badge", role: "status" });
-      b.append(el("span", { class: "dot", "aria-hidden": "true" }),
-               document.createTextNode("⚠ Forecasts have been much less accurate than tested recently. Use with care"));
-      line.append(document.createElement("br"), b);
-    }
-    const stale = DATA.latest_sale_date && (parse(DATA.today) - parse(DATA.latest_sale_date)) / DAY > 3;
-    if (stale) {
-      const b = el("span", { class: "badge", role: "status" });
-      b.append(el("span", { class: "dot", "aria-hidden": "true" }), document.createTextNode("⚠ No new sales for 3+ days. Check the sheet sync"));
-      line.append(document.createElement("br"), b);
-    }
   }
 
   // --- Trend chart: actual (solid) vs forecast (dashed), crosshair tooltip ---
@@ -707,7 +802,7 @@
     const cats = filters.category ? [filters.category]
       : [...new Set(p.brands.map((b) => b.category).filter((c) => c !== "*"))]
           .sort((a, b) => isDeviceCat(b) - isDeviceCat(a) || a.localeCompare(b));   // devices first
-    const t = p.test || {}, byCat = (t.brand && t.brand.by_category) || {}, m = t.model || {};
+    const t = p.test || {}, byCat = (t.brand && t.brand.by_category) || {};
     const blocks = $("brand-blocks");
     blocks.replaceChildren();
     for (const cat of cats) {
@@ -720,26 +815,10 @@
       const bars = el("div", { class: "bars" });
       block.append(bars);
       barRows(bars, rows);
-      const models = (p.models || []).filter((x) => x.category === cat)
-        .sort((a, b) => b.units - a.units).slice(0, 10)
-        .map((x) => ({ ...x, label: x.name,
-                       splits: [["Storage", x.storage], ["Colour", x.colour]] }));
-      if (models.length) {
-        block.append(el("h3", { class: "subhead" }, "Top models · all shops"));
-        if (models.some((x) => (x.storage && x.storage.length) || (x.colour && x.colour.length))) {
-          block.append(el("div", { class: "tap-hint" }, "Storage under each model · tap \u201cColour\u201d to see colours"));
-        }
-        const mb = el("div", { class: "bars model-list" });
-        block.append(mb);
-        barRows(mb, models);
-      }
       const c = byCat[cat] || {};
       const notes = [];
       if (c.wape != null) notes.push(`Tested on ${t.brand.origins} weeks: 7-day totals ${pct(c.wape)} per shop` +
         (c.naive_wape != null ? ` (repeating last week: ${pct(c.naive_wape)})` : "") + ".");
-      if (models.length && m.wape != null) notes.push(`Top models ${pct(m.wape)}: a rough guide for your best sellers; new models have no history yet.`);
-      if (models.length && (t.storage || t.colour)) notes.push(`Storage ${pct((t.storage || {}).wape) || "—"}, colour ${pct((t.colour || {}).wape) || "—"} ` +
-        `(repeating last week: ${pct((t.storage || {}).naive_wape) || "—"} / ${pct((t.colour || {}).naive_wape) || "—"}). Only sales where storage / colour was entered are counted.`);
       if (!dev) notes.push("Item names are split by spelling differences; a dropdown list in the sheet makes this more accurate.");
       block.append(el("div", { class: "note" }, notes.join(" ")));
       blocks.append(block);
@@ -747,6 +826,215 @@
     const old = p.first_day < today ? ` · made for ${shortDate(p.first_day)}` : "";
     $("brand-sub").textContent = `${shortDate(p.first_day)} – ${shortDate(p.last_day)}${old}` +
       (loc === "*" ? " · all shops" : ` · ${loc}`) + " · each group's forecast split by its recent sales mix";
+  }
+
+  // --- Alerts: yesterday's sales per shop next to what was expected (catches missing entries) ---
+  const fmtAmt = (v) => (isUnits() ? `${nf0.format(Math.round(v))} items` : fmtC(v));
+  function alertBox(kind, parts) {
+    const box = el("div", { class: `alert glass ${kind}` });
+    const label = kind === "info" ? "Note" : "Check";
+    box.append(el("span", { class: "ic", "aria-label": label, role: "img" }, kind === "info" ? "i" : "!"));
+    const t = el("div");
+    for (const x of parts) t.append(typeof x === "string" ? document.createTextNode(x) : el("b", null, x[0]));
+    box.append(t);
+    return box;
+  }
+  function shopTotals(rows, d) {
+    const m = new Map();
+    for (const r of rows) if (r.d === d) m.set(r.location, (m.get(r.location) || 0) + Number(r.value || 0));
+    return m;
+  }
+  function renderAlerts(today) {
+    const box = $("alerts");
+    const out = [];
+    if (DATA.live && DATA.live.alert) {
+      out.push(alertBox("warn", ["Forecasts have been ", ["much less accurate"], " than tested in the last weeks. Use them with care."]));
+    }
+    const latest = DATA.latest_sale_date;
+    const y = addDays(today, -1);
+    if (latest && (parse(today) - parse(latest)) / DAY > 3) {
+      out.push(alertBox("crit", ["No new sales since ", [longDate(latest)], ". Check that the sheet is syncing and that sales are being entered."]));
+    } else if (latest && latest < y) {
+      out.push(alertBox("info", ["Sales for ", [longDate(y)], " aren't in yet. Numbers will update once they're entered."]));
+    } else if (latest) {
+      const a = shopTotals(DATA.actuals, y), f = shopTotals(DATA.forecasts, y);
+      const anySold = [...a.values()].some((v) => v > 0);
+      for (const [shop, fv] of [...f.entries()].sort()) {
+        if (filters.location && shop !== filters.location) continue;
+        if (!(fv > 0)) continue;
+        const av = a.get(shop) || 0;
+        const r = rangeOfKey(fv, `${shop}|*`, "d1_7");
+        const day = longDate(y);
+        if (av === 0 && anySold) {
+          out.push(alertBox("crit", [[shop], `: no sales entered for ${day} (about ${fmtAmt(fv)} was expected). `,
+            "Was the shop closed, or are sales missing? If it was closed, add it to the events tab."]));
+        } else if (av < 0.6 * fv && (!r || av < r[0])) {
+          out.push(alertBox("warn", [[shop], " sold ", [`${Math.round((1 - av / fv) * 100)}% less`],
+            ` than expected on ${day}: ${fmtAmt(av)} vs about ${fmtAmt(fv)}. Check that all sales were entered.`]));
+        } else if (av > 1.6 * fv && (!r || av > r[1])) {
+          out.push(alertBox("info", [[shop], " sold ", [`${nf1.format(av / fv)}× the expected`],
+            ` on ${day}: ${fmtAmt(av)} vs about ${fmtAmt(fv)}. If it was a bulk order or an offer, add it to the events tab.`]));
+        }
+      }
+    }
+    const rank = { crit: 0, warn: 1, info: 2 };
+    out.sort((a, b) => rank[a.classList[2]] - rank[b.classList[2]]);
+    box.replaceChildren(...out);
+    box.hidden = !out.length;
+  }
+
+  // --- This week, in plain words ---
+  function bullet(icon, parts) {
+    const li = el("li");
+    li.append(el("span", { class: "ic", "aria-hidden": "true" }, icon));
+    const t = el("span");
+    for (const x of parts) t.append(typeof x === "string" ? document.createTextNode(x) : el("b", null, x[0]));
+    li.append(t);
+    return li;
+  }
+  function renderSummary(act, fc, today) {
+    const box = $("summary");
+    const end = addDays(today, 6);
+    const next7 = sumRange(fc, today, end);
+    if (next7 == null) { box.hidden = true; return; }
+    box.hidden = false;
+    const scope = [filters.location, filters.category && catLabel(filters.category)].filter(Boolean).join(" · ");
+    $("summary-when").textContent = `This week · ${shortDate(today)} – ${shortDate(end)}${scope ? " · " + scope : ""}`;
+
+    const le = lastEntered(today);
+    const last7 = sumRange(act, addDays(le, -6), le) || 0;
+    const head = $("summary-headline");
+    head.replaceChildren(document.createTextNode("Expect about "), el("b", null, fmtAmt(next7)));
+    if (last7 > 0) {
+      const ch = next7 / last7 - 1;
+      if (Math.abs(ch) < 0.03) head.append(document.createTextNode(", about the same as last week."));
+      else head.append(document.createTextNode(", "), el("b", null, `${ch > 0 ? "up" : "down"} ${Math.round(Math.abs(ch) * 100)}%`),
+                       document.createTextNode(` on last week (${fmtAmt(last7)}).`));
+    } else head.append(document.createTextNode("."));
+
+    const pts = [];
+    const days = [];
+    for (let d = today; d <= end; d = addDays(d, 1)) if (fc.has(d)) days.push([d, fc.get(d)]);
+    if (days.length > 1) {
+      const hi = days.reduce((a, b) => (b[1] > a[1] ? b : a)), lo = days.reduce((a, b) => (b[1] < a[1] ? b : a));
+      pts.push(bullet("📅", ["Busiest day: ", [longDate(hi[0])], ` (about ${fmtAmt(hi[1])}). Quietest: ${longDate(lo[0])}.`]));
+    }
+    if (!filters.location) {
+      const g = new Map();
+      for (const r of DATA.forecasts) if (keep(r) && r.d >= today && r.d <= end) g.set(r.location, (g.get(r.location) || 0) + Number(r.value || 0));
+      if (g.size > 1) {
+        const [shop, v] = [...g.entries()].sort((a, b) => b[1] - a[1])[0];
+        pts.push(bullet("🏬", [[shop], ` should sell the most: about ${fmtAmt(v)} (${Math.round((v / next7) * 100)}% of the total).`]));
+      }
+    }
+    const models = (DATA.brands && DATA.brands.models) || [];
+    if (models.length) {
+      const cats = [...new Set(models.map((m) => m.category))];
+      const cat = filters.category ? filters.category : (cats.find(isDeviceCat) || cats[0]);
+      const top = models.filter((m) => m.category === cat).sort((a, b) => b.units - a.units).slice(0, 3);
+      if (top.length) {
+        const parts = [`Top ${isDeviceCat(cat) ? "sellers" : "items"}${filters.location ? " (all shops)" : ""}: `];
+        top.forEach((m, i) => { if (i) parts.push(", "); parts.push([m.name], ` ~${m.units < 1 ? "<1" : nf0.format(Math.round(m.units))}`); });
+        parts.push(" this week.");
+        pts.push(bullet(isDeviceCat(cat) ? "📱" : "⭐", parts));
+      }
+    }
+    $("summary-points").replaceChildren(...pts);
+    $("summary-stock").hidden = !models.length;
+  }
+
+  // --- Stock to keep: top models with storage / colour, 7 and 14 days (items sold only) ---
+  function renderStock() {
+    const card = $("stock-card");
+    const p = DATA.brands;
+    card.hidden = !(isUnits() && p && Array.isArray(p.models) && p.models.length);
+    $("jump-stock").hidden = card.hidden;
+    if (card.hidden) return;
+    const first = p.first_day;
+    const catSum = (cat, n) => {
+      const last = addDays(first, n - 1), days = new Set();
+      let s = 0;
+      for (const r of DATA.forecasts) if (r.category === cat && r.d >= first && r.d <= last) { s += Number(r.value || 0); days.add(r.d); }
+      return days.size === n ? s : null;
+    };
+    const sell = (v) => (v == null || !isFinite(v) ? "—" : v > 0 && v < 0.5 ? "<1" : nf0.format(Math.round(v)));
+    const keepN = (v) => (v == null || !isFinite(v) ? "—" : nf0.format(Math.max(0, Math.ceil(v - 0.05))));
+    const cats = (filters.category ? [filters.category] : [...new Set(p.models.map((m) => m.category))])
+      .sort((a, b) => isDeviceCat(b) - isDeviceCat(a) || a.localeCompare(b));
+    const blocks = $("stock-blocks");
+    blocks.replaceChildren();
+    let any14 = false;
+    for (const cat of cats) {
+      const models = p.models.filter((m) => m.category === cat).sort((a, b) => b.units - a.units).slice(0, 10);
+      if (!models.length) continue;
+      const c7 = catSum(cat, 7), c14 = catSum(cat, 14);
+      const f14 = c7 > 0 && c14 != null ? c14 / c7 : null;
+      if (f14) any14 = true;
+      const block = el("div", { class: "cat-block" });
+      block.append(el("h3", { class: "cat-title" }, `${catLabel(cat)} · top ${models.length}`));
+      const hasS = models.some((m) => m.storage && m.storage.length), hasC = models.some((m) => m.colour && m.colour.length);
+      const table = el("table", { class: "stock", "data-show": hasS || !hasC ? "storage" : "colour" });
+      if (hasS || hasC) {
+        const seg = el("div", { class: "seg small", role: "group", "aria-label": "Break each model down by" });
+        for (const [key, label, has] of [["storage", "By storage", hasS], ["colour", "By colour", hasC]]) {
+          if (!has) continue;
+          const b = el("button", { type: "button", "aria-pressed": String(table.dataset.show === key) }, label);
+          b.addEventListener("click", () => {
+            table.dataset.show = key;
+            for (const x of seg.children) x.setAttribute("aria-pressed", String(x === b));
+          });
+          seg.append(b);
+        }
+        block.append(seg);
+      }
+      const head = el("tr");
+      const th = (txt, cls) => { const c = el("th", { scope: "col", class: cls || "" }); txt.split("\n").forEach((t, i) => { if (i) c.append(el("br")); c.append(document.createTextNode(t)); }); return c; };
+      head.append(th("Model"), th("Sell\n7 days"), th("Keep\n7 days", "keep"));
+      if (f14) head.append(th("Sell\n14 days", "g14"), th("Keep\n14 days", "keep"));
+      const thead = el("thead"); thead.append(head);
+      const tbody = el("tbody");
+      const row = (cls, name, units, hi) => {
+        const tr = el("tr", { class: cls });
+        tr.append(el("td", null, name), el("td", null, sell(units)), el("td", { class: "keep" }, keepN(hi)));
+        if (f14) tr.append(el("td", { class: "g14" }, sell(units == null ? null : units * f14)), el("td", { class: "keep" }, keepN(hi == null ? null : hi * f14)));
+        return tr;
+      };
+      const catHas = { storage: hasS, colour: hasC };
+      for (const m of models) {
+        tbody.append(row(hasS || hasC ? "model" : "model last", m.name, m.units, m.hi));
+        for (const attr of ["storage", "colour"]) {
+          const parts = (m[attr] || []).filter((v) => v && v.name);
+          if (!catHas[attr]) continue;   // nobody enters it for this category: say nothing
+          if (!parts.length) {
+            const tr = el("tr", { class: `sub none last ${attr}` });
+            tr.append(el("td", { colspan: f14 ? 5 : 3 }, `${attr === "storage" ? "Storage" : "Colour"} not entered for this model`));
+            tbody.append(tr);
+            continue;
+          }
+          parts.forEach((v, i) => tbody.append(row(`sub ${attr}${i === parts.length - 1 ? " last" : ""}`, v.name, v.units, v.hi)));
+        }
+      }
+      table.append(thead, tbody);
+      const wrap = el("div", { style: "overflow-x:auto" });
+      wrap.append(table);
+      block.append(wrap);
+      blocks.append(block);
+    }
+    const t = p.test || {};
+    const notes = [];
+    if (any14) notes.push("The 14-day Keep uses the same safety margin as 7 days, so it errs on the safe side.");
+    if (t.model && t.model.wape != null) {
+      notes.push(`Tested on ${t.model.origins || 16} weeks, 7-day totals: models ${pct(t.model.wape)}` +
+        `${t.storage && t.storage.wape != null ? `, storage ${pct(t.storage.wape)}` : ""}` +
+        `${t.colour && t.colour.wape != null ? `, colour ${pct(t.colour.wape)}` : ""}.` +
+        " Use colour as a guide to the mix, not an exact count.");
+    }
+    notes.push("Only sales where storage / colour was entered are counted, so those rows can add up to less than the model. New models have no history yet.");
+    blocks.append(el("div", { class: "note" }, notes.join(" ")));
+    const old = p.first_day < DATA.today ? ` · made for ${shortDate(p.first_day)}` : "";
+    $("stock-sub").textContent = `${shortDate(first)} – ${shortDate(addDays(first, 6))}` +
+      (any14 ? ` and to ${shortDate(addDays(first, 13))}` : "") + `${old} · all shops together` +
+      (filters.location ? " (the shop filter doesn't apply to this list)" : "");
   }
 
   // --- Daily table ---
@@ -775,10 +1063,13 @@
     const today = DATA.today;
     const act = sumByDate(DATA.actuals), fc = sumByDate(DATA.forecasts);
     renderStatus();
+    renderAlerts(today);
+    renderSummary(act, fc, today);
     renderKpis(act, fc, today);
     renderTrend(act, fc, today);
     renderSplit(today);
     renderBrands(today);
+    renderStock();
     renderTable(act, fc, today);
     onScroll();
   }
@@ -837,12 +1128,19 @@
     const c = $("controls");
     if (!c || $("dash-view").hidden) return;
     c.classList.toggle("stuck", c.getBoundingClientRect().top <= 0 && window.scrollY > 0);
-    let current = "kpis";
+    let current = "overview";
     for (const a of document.querySelectorAll("#jump a")) {
       const sec = $(a.dataset.sec);
       if (!a.hidden && sec && !sec.hidden && sec.getBoundingClientRect().top < 130) current = a.dataset.sec;
     }
-    for (const a of document.querySelectorAll("#jump a")) a.classList.toggle("on", a.dataset.sec === current);
+    for (const a of document.querySelectorAll("#jump a")) {
+      const was = a.classList.contains("on");
+      a.classList.toggle("on", a.dataset.sec === current);
+      if (!was && a.dataset.sec === current) {
+        const j = $("jump"), l = a.offsetLeft - j.offsetLeft, r = l + a.offsetWidth;
+        if (l < j.scrollLeft || r > j.scrollLeft + j.clientWidth) j.scrollTo({ left: Math.max(0, l - 12), behavior: "smooth" });
+      }
+    }
   }
   window.addEventListener("scroll", onScroll, { passive: true });
   for (const a of document.querySelectorAll("#jump a")) {
@@ -852,6 +1150,15 @@
       if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
+  $("summary-stock").addEventListener("click", async () => {
+    if (TARGET !== "units") {
+      TARGET = "units";
+      try { localStorage.setItem(TARGET_KEY, TARGET); } catch { /* ignore */ }
+      await refresh();
+    }
+    const sec = $("stock-card");
+    if (!sec.hidden) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   $("signout").addEventListener("click", async () => {
     const s = store.get(SESSION_KEY);
     store.del(SESSION_KEY);
