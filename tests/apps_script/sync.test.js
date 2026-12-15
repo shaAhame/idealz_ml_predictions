@@ -39,6 +39,7 @@ class FakeRange {
   setFontWeight() { return this; }
   setNumberFormat(f) { this.sheet.formats.push([this.r, this.c, this.nr, this.nc, f]); return this; }
   setDataValidation(rule) { this.sheet.validations.push([this.c, rule]); return this; }
+  insertCheckboxes() { this.sheet.checkboxes = [this.r, this.nr]; return this; }
 }
 class FakeSheet {
   constructor(name, data) { this.name = name; this.data = data; this.maxCols = 26; this.writes = 0; this.hidden = []; this.formats = []; this.validations = []; }
@@ -122,6 +123,7 @@ function makeContext(ss, db, props) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => { ctx.__propReads = (ctx.__propReads || 0) + 1; return k in props ? props[k] : null; } }) },
     Session: { getScriptTimeZone: () => (props.__scriptTz === undefined ? 'Asia/Colombo' : props.__scriptTz) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    __db: db,
     UrlFetchApp: {
       fetch: (url, opts) => (url.startsWith('https://api.github.com/') ? ctx.__github(url, opts) : db.handle(url, opts)),
     },
@@ -162,7 +164,7 @@ function makeContext(ss, db, props) {
     Date, Math, JSON, Number, String, Object, Array, Error, isFinite, isNaN, parseInt, parseFloat, RegExp,
   };
   vm.createContext(ctx);
-  for (const f of ['sync_to_supabase.gs', 'history_import.gs', 'events.gs', 'github_trigger.gs']) {
+  for (const f of ['sync_to_supabase.gs', 'history_import.gs', 'events.gs', 'github_trigger.gs', 'event_finder.gs']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../apps_script', f), 'utf8'), ctx);
   }
   ctx.__logs = logs;
@@ -537,6 +539,73 @@ test('github: clear errors for a bad token, retries on 5xx', () => {
   assert.strictEqual(n, 3);
   ctx = ghCtx();
   assert.deepStrictEqual({ ...ctx.testGithubConnection() }, { name: 'ml-pipeline', state: 'active' });
+});
+
+// ---------- event finder ----------
+function isoAdd(iso, n) { const x = new Date(iso + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
+function finderLines() {
+  const lines = [];
+  for (let i = 0; i < 120; i++) {
+    const day = isoAdd('2026-01-01', i);
+    if (day === '2026-04-01' || day === '2026-04-02') continue;             // nobody sold: closed or not entered
+    for (const shop of ['MARINO', 'PRIME']) {
+      if (shop === 'PRIME' && day === '2026-03-25') continue;              // PRIME closed that day
+      const extra = shop === 'MARINO' && day === '2026-04-10' ? 30 : 0;    // a promotion-like spike
+      for (let k = 0; k < 6 + extra; k++) lines.push({ date: day, shop, category: 'ACCESSORIES', bill: `${day}-${shop}-${k}`, item: 'TEMPERED', model: '' });
+      lines.push({ date: day, shop, category: 'DEVICE', bill: `${day}-${shop}-D`, item: 'APPLE', model: 'IPHONE 15' });
+      if (day >= '2026-03-20' && i % 2 === 0) lines.push({ date: day, shop, category: 'DEVICE', bill: `${day}-${shop}-N`, item: 'APPLE', model: 'IPHONE 17' });
+    }
+  }
+  for (let k = 0; k < 6; k++) lines.push({ date: '2026-03-10', shop: 'MARINO', category: 'DEVICE', bill: 'B77', item: 'APPLE', model: 'IPHONE 15' });
+  lines.push({ date: '2026-03-11', shop: 'PRIME', category: 'DEVICE', bill: 'X1', item: 'APPLE', model: 'IPHOPNE 17' });  // one-off typo
+  return lines;
+}
+
+test('event finder: bulk bills, launches, closures and spikes from sales alone', () => {
+  const ctx = ghCtx();
+  const s = ctx.suggestEvents_(finderLines()).map((x) => ({ ...x }));
+  const pick = (type) => s.filter((x) => x.type === type);
+  assert.deepStrictEqual(pick('BULK ORDER').map((x) => [x.date, x.shop, x.keep]), [['2026-03-10', 'MARINO', true]]);
+  assert.match(pick('BULK ORDER')[0].why, /Bill B77: 6 phones on one bill/);
+  const launch = pick('NEW STOCK / LAUNCH');
+  assert.deepStrictEqual(launch.map((x) => [x.date, x.shop]), [['2026-03-20', 'ALL']]);       // the typo is not a launch
+  assert.match(launch[0].why, /first IPHONE 17 sale/);
+  const closed = pick('CLOSED');
+  assert.deepStrictEqual(closed.map((x) => [x.date, x.end, x.shop, x.keep]),
+                         [['2026-03-25', '', 'PRIME', true], ['2026-04-01', '2026-04-02', 'ALL', false]]);
+  const promo = pick('PROMOTION');
+  assert.deepStrictEqual(promo.map((x) => [x.date, x.shop, x.keep]), [['2026-04-10', 'MARINO', false]]);
+  assert.match(promo[0].why, /^\? \d+ items vs usual \d+ for a Friday/);
+});
+
+test('event finder: tab with checkboxes, then ticked rows go to the events tab and sync', () => {
+  const ctx = ghCtx();
+  const ss = ctx.SpreadsheetApp.getActive();
+  const rows = finderLines().map((l) => {
+    const [y, m, dd] = l.date.split('-').map(Number);
+    return [d(y, m, dd), l.shop, l.category, l.bill, '', l.item, l.model, '', '', 'X', 1000, 500, 500];
+  });
+  ss.sheets.Sales = new FakeSheet('Sales', [HEADER.slice(), ...rows]);
+  ctx.setupEvents();
+  const ev = ss.sheets.events;
+  ev.data[1] = ['2026-03-10', '', 'MARINO', 'BULK ORDER', 'already logged'];          // not suggested again
+  const res = ctx.findEvents();
+  const sug = ss.sheets.event_suggestions;
+  assert.deepStrictEqual([...sug.data[0]], ['Keep', 'Date', 'End date', 'Shop', 'Type', 'Why', 'Note']);
+  assert.ok(sug.checkboxes && sug.checkboxes[0] === 2);
+  assert.ok(!sug.data.some((r) => r[4] === 'BULK ORDER'), 'logged event not suggested again');
+  assert.strictEqual(res.suggestions, sug.getLastRow() - 1);
+  const before = sug.getLastRow() - 1;
+  const ticked = sug.data.slice(1).filter((r) => r[0] === true).length;
+  sug.data[sug.data.findIndex((r) => r[4] === 'PROMOTION')][6] = 'Christmas sale';   // owner adds a note
+  sug.data[sug.data.findIndex((r) => r[4] === 'PROMOTION')][0] = true;               // and ticks the spike
+  const out = ctx.addKeptEvents();
+  assert.strictEqual(out.added, ticked + 1);
+  assert.strictEqual(out.left, before - ticked - 1);
+  const evRows = ev.data.slice(1).filter((r) => r && r[0]);
+  assert.ok(evRows.some((r) => r[3] === 'PROMOTION' && r[4] === 'Christmas sale'));
+  assert.ok(evRows.some((r) => r[3] === 'NEW STOCK / LAUNCH' && r[2] === 'ALL'));
+  assert.ok(ctx.__db.events.length >= out.added, 'synced to Supabase');
 });
 
 console.log(`\n${passed} Apps Script tests passed`);

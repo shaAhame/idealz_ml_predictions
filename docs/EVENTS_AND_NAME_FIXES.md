@@ -40,6 +40,24 @@ In that test, a bulk order only counts as known on or after the day it happened,
 nobody knows about a bulk order in advance. Promotions, launches and closures are treated
 as planned.
 
+### Don't remember past events? Let the sales find them (`apps_script/event_finder.gs`)
+
+Add `event_finder.gs` to the same Apps Script project and run `findEvents`. It reads the
+sales tabs and writes an **event_suggestions** tab (Keep, Date, End date, Shop, Type, Why, Note):
+
+| Suggested type | Found from | Pre-ticked |
+|---|---|---|
+| BULK ORDER | One Bill No. with 5 or more phones, or 20 or more items | yes |
+| NEW STOCK / LAUNCH | First day a device model sells (and 3 or more sell within 2 weeks); models already selling in the first 30 days of data are ignored | yes |
+| CLOSED (one shop) | No sales at that shop while the other shops sold (the shop sold in the week before and the week after) | yes |
+| CLOSED (ALL) | No sales at any shop: closed, or sales not entered? | **no** |
+| PROMOTION | 2.5× the usual for that weekday and 10 or more items, not explained by a bulk bill or a launch | **no** |
+
+Untick the wrong rows, tick the right ones, and add a note if you remember what happened.
+Then run `addKeptEvents`: the ticked rows are appended to the **events** tab and synced, and
+only the undecided rows stay in the suggestions tab. Events that are already logged are never
+suggested again. Nothing leaves the spreadsheet except the events you keep.
+
 ## 2. Spelling fixes (`name_fixes` table)
 
 The weekly items-sold training looks for spellings of Brand/Item, Model, Capacity and
