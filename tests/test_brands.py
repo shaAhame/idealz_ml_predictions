@@ -214,8 +214,11 @@ def test_no_suggestions_for_whole_product_names_in_short_fields() -> None:
     ("APPLE IPHONE 17 PRO MAX 256GB - SILVER (ZA/A)", "IPHONE 17 PRO MAX"),
     ("APPLE IPHONE 17 PRO MAC", "IPHONE 17 PRO MAX"), ("I PHONE 15", "IPHONE 15"), ("iphone 16 pro", "IPHONE 16 PRO"),
     ("IPHONE 16 PRO MAX DESERT TITANIUM", "IPHONE 16 PRO MAX"), ("IPHONE 15 128GB BLACK", "IPHONE 15"),
-    ("SAMSUNG A16 4/128 BLACK", "GALAXY A16"), ("A16 5G", "GALAXY A16 5G"), ("GALAXY A16", "GALAXY A16"),
-    ("S24 ULTRA", "GALAXY S24 ULTRA"), ("SAMSUNG GALAXY Z FOLD 6", "GALAXY Z FOLD 6"),
+    ("SAMSUNG A16 4/128 BLACK", "A16"), ("A16 5G", "A16 5G"), ("GALAXY A16", "GALAXY A16"),
+    ("S24 ULTRA", "S24 ULTRA"), ("SAMSUNG GALAXY Z FOLD 6", "GALAXY Z FOLD 6"),
+    ("AIRPODS PRO 3RD GEN", "AIRPODS PRO 3"), ("AIRPODS 4TH GEN ANC", "AIRPODS 4 ANC"),
+    ("WATCH SERIES 11 46MM", "WATCH SERIES 11"), ("WATCH SE 3RD GEN 40MM", "WATCH SE 3"),
+    ("GALAXY TAB A9+", "GALAXY TAB A9 PLUS"), ("IPAD WI FI", "IPAD"),
     ("REDMI NOTE 13", "REDMI NOTE 13"), ("XIAOMI REDMI 13C", "REDMI 13C"), ("AIRPODS PRO 3", "AIRPODS PRO 3"),
     ("", ""), (None, ""),
 ])
@@ -254,3 +257,46 @@ def test_owner_name_rules(field: str, raw: str, out: str) -> None:
     lines, _ = brands.lines_from_transactions(tx, rules=RULES)
     got = lines.iloc[0]["brand" if field == "item" else "col"]
     assert got == out
+
+
+
+@pytest.mark.parametrize(("brand", "model", "out"), [
+    ("SAMSUNG", "A16", "GALAXY A16"), ("SAMSUNG", "S24 ULTRA", "GALAXY S24 ULTRA"), ("SAMSUNG", "A07", "GALAXY A07"),
+    ("SAMSUNG", "GALAXY A56 5G", "GALAXY A56 5G"),
+    ("MI", "NOTE 15", "REDMI NOTE 15"), ("REDMI", "A7 PRO", "REDMI A7 PRO"), ("MI", "15C 5G", "REDMI 15C 5G"),
+    ("MI", "REDMI 15", "REDMI 15"), ("POCO", "X7 PRO", "POCO X7 PRO"),
+    ("APPLE", "15", "IPHONE 15"), ("APPLE", "16 PRO MAX", "IPHONE 16 PRO MAX"), ("APPLE", "IPHONE 15", "IPHONE 15"),
+    ("APPLE", "AIRPODS 4", "AIRPODS 4"), ("JBL", "A16", "A16"),
+])
+def test_brand_aware_model_names(brand: str, model: str, out: str) -> None:
+    assert brands.brand_model(brand, model) == out
+
+
+def test_default_rules_cover_seen_typos_and_table_overrides() -> None:
+    tx = pd.DataFrame([
+        {"sale_date": "2026-12-01", "location": "A", "category": "DEVICE", "item": "APPLE", "model": m,
+         "capacity": "", "colour": c}
+        for m, c in [("IPHONE 17 PRO MAX", "BURGANDY"), ("IPHONE 17 PRO MAX", "BURHUNDY"), ("IPHONE 17 PRO", "COSMIC"),
+                     ("IPHONE 17 AIR", "DEERT TITANIUM"), ("PENCILE USB-C", "365 DAYS"), ("IPAD 11TH GEN A16", "Z/AA"),
+                     ("IPHONE 16", "COBLAT VIOLET"), ("IPHONE 16", "AWSOME LILAC"), ("IPHONE 16", "BATTERY REPLACMENT")]
+    ])
+    lines, _ = brands.lines_from_transactions(tx, rules=brands.merge_rules(None))
+    assert set(lines["col"]) - {""} == {"BURGUNDY", "COSMIC ORANGE", "DESERT TITANIUM", "COBALT VIOLET",
+                                        "AWESOME LILAC"}
+    assert set(lines["model"]) == {"IPHONE 17 PRO MAX", "IPHONE 17 PRO", "IPHONE AIR", "PENCIL USB-C", "IPAD A16",
+                                   "IPHONE 16"}
+    # a table row switches a built-in rule off, another adds one
+    table = pd.DataFrame([("colour", "COSMIC", "COSMIC ORANGE", 20, False), ("colour", "LILAC", "PURPLE", 5, True)],
+                         columns=[*brands.RULE_COLUMNS, "active"])
+    lines, _ = brands.lines_from_transactions(tx, rules=brands.merge_rules(table))
+    assert "COSMIC" in set(lines["col"]) and "PURPLE" in set(lines["col"])
+
+
+def test_redmi_and_samsung_models_from_the_brand_column() -> None:
+    tx = pd.DataFrame([
+        {"sale_date": "2026-12-01", "location": "A", "category": "DEVICE", "item": b, "model": m, "capacity": "",
+         "colour": ""}
+        for b, m in [("MI", "NOTE 15"), ("MI", "15C"), ("REDMI", "A7 PRO"), ("SAMSUNG", "A16"), ("SAMSUNG", "A16 5G")]
+    ])
+    lines, _ = brands.lines_from_transactions(tx, rules=brands.merge_rules(None))
+    assert set(lines["model"]) == {"REDMI NOTE 15", "REDMI 15C", "REDMI A7 PRO", "GALAXY A16", "GALAXY A16 5G"}

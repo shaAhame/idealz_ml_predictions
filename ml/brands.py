@@ -62,12 +62,14 @@ def _clean(value: Any) -> str:
     return "" if s in _EMPTY else s
 
 
-_REGION = re.compile(r"\s*\([^)]*\)|\b(?:[A-Z]{1,3}/A|GLOBAL VERSION|ESIM|E-SIM|GPS|CELLULAR)\b\.?")
+_REGION = re.compile(r"\s*\([^)]*\)|\b(?:[A-Z]{1,3}/AA?|GLOBAL VERSION|ESIM|E-SIM|GPS|CELLULAR)\b\.?")
 # Words typed after the colour that describe the stock, not the colour: region codes,
 # TRC approval, distributor, activation, SIM type, Wi-Fi, warranty, bundles.
 _NOT_COLOUR = re.compile(
     r"\s*\+.*$|\b(?:HNA|ZAA|ZPA|XA|JA|HN|AE|AH|ZA|TRCSL|TRC|GENXT|GENEXT|GNEXT|ACTIVE|ACTIVATED|ACT|NON|"
-    r"PHYSICAL|DUAL|SIM|E ?SIM|WI ?FI|WIFI|CELLULAR|\d+ ?YEARS?|WARRANTY)\b")
+    r"PHYSICAL|DUAL|SIM|E ?SIM|WI ?FI|WIFI|CELLULAR|\d+ ?YEARS?|WARRANTY|DISK ?VERSION|VERSION)\b")
+# Text typed in the colour column that is not a colour at all.
+_NOT_A_COLOUR = re.compile(r"DAYS|BATTERY|REPLAC|WARRANTY|AIRPODS|IPHONE|APPLE|^ANC$|^C$|^DST$")
 _SIZE = re.compile(r"^\d+\s*(?:GB|TB|MM|W)$|^\d+\s*GB\s*/\s*\d+\s*(?:GB|TB)$")
 
 
@@ -79,8 +81,9 @@ def clean_colour(value: Any) -> str:
         s = s.rsplit(" - ", 1)[1]
     s = _REGION.sub(" ", s)
     s = _NOT_COLOUR.sub(" ", s)
+    s = re.sub(r"\bAWSOME\b", "AWESOME", s)
     s = re.sub(r"\s+", " ", s).strip(" .-/")
-    return "" if _SIZE.match(s) else s
+    return "" if (_SIZE.match(s) or _NOT_A_COLOUR.search(s) or len(s) < 2) else s
 
 
 # name_fixes.field -> (key column, raw column) in lines_from_transactions
@@ -162,13 +165,31 @@ def clean_model(value: Any) -> str:
     s = re.sub(r"^(?:APPLE|SAMSUNG|XIAOMI)\s+", "", re.sub(r"\s+", " ", s).strip())
     s = re.sub(r"\bI ?PHONE\b", "IPHONE", s)
     s = re.sub(r"\bPRO ?MAC\b", "PRO MAX", s)
-    words = s.split()
+    s = re.sub(r"\b(\d+)\s*(?:ST|ND|RD|TH)(?:\s*GEN(?:ERATION)?)?\b", r"\1", s)   # 3RD GEN -> 3
+    s = _WATCH_SIZE.sub(" ", s)                                                    # size is the "storage"
+    s = re.sub(r"\b(?:WI ?-?FI|INCH)\b", " ", s)
+    s = re.sub(r"\s*\+", " PLUS ", s)                                              # A9+ -> A9 PLUS
+    words = re.sub(r"\s+", " ", s).split()
     while len(words) > 1 and words[-1] in _COLOUR_WORDS:
         words.pop()
-    s = " ".join(words)
-    if _SAMSUNG_SHORT.match(s):
-        s = "GALAXY " + s
-    return s.strip(" .-/")
+    return " ".join(words).strip(" .-/")
+
+
+_XIAOMI_BRANDS = {"MI", "REDMI", "XIAOMI", "POCO"}
+
+
+def brand_model(brand_key: str, model: str) -> str:
+    """Model names that need the brand to read right: Samsung "A16" -> "GALAXY A16",
+    Xiaomi/Redmi "15C" or "NOTE 15" -> "REDMI 15C" / "REDMI NOTE 15", Apple "15" -> "IPHONE 15"."""
+    if not model:
+        return model
+    if brand_key == "SAMSUNG" and _SAMSUNG_SHORT.match(model):
+        return "GALAXY " + model
+    if brand_key in _XIAOMI_BRANDS and not re.match(r"^(?:REDMI|POCO|XIAOMI|MI)\b", model):
+        return ("POCO " if brand_key == "POCO" else "REDMI ") + model
+    if brand_key == "APPLE" and re.match(r"^1\d(?:\s|$)", model):
+        return "IPHONE " + model
+    return model
 
 
 # ----------------------------------------------------------------------------
@@ -217,15 +238,56 @@ def apply_rules(df: pd.DataFrame, rules: pd.DataFrame | None) -> pd.DataFrame:
     return df
 
 
-def load_rules(client: SupabaseClient) -> pd.DataFrame | None:
+# Built-in rules (the owner's rules of 15 Dec 2026 plus common typos in the data).
+# A row in the name_rules table with the same field + contains overrides one of
+# these; set its `active` to false to switch it off.
+DEFAULT_RULES = pd.DataFrame([
+    # owner's rules
+    ("colour", "DESERT", "DESERT TITANIUM", 10), ("colour", "DESSERT", "DESERT TITANIUM", 10),
+    ("colour", "MIDNIGHT", "MIDNIGHT BLACK", 10), ("colour", "MIDNIGT", "MIDNIGHT BLACK", 10),
+    ("colour", "MIDNITE", "MIDNIGHT BLACK", 10),
+    ("item", "OEM+LIGHT+1M", "APPLE C-C TO LIGHTNING CABLE 1M", 5), ("item", "EARPOD", "APPLE EARPODS", 10),
+    ("item", "EAR+POD", "APPLE EARPODS", 10), ("item", "PENCIL+TIP", "APPLE PENCIL TIPS TYPE C", 10),
+    ("item", "GREEN+4IN1", "GREEN 4 IN 1 PACK", 10), ("item", "20W", "APPLE 20W ADAPTOR", 20),
+    ("item", "30W", "APPLE 30W ADAPTOR", 20), ("item", "40W", "APPLE 40W ADAPTOR", 20),
+    ("item", "CASE", "BACKCASE", 50),
+    # colour typos seen in the data
+    ("colour", "DEERT", "DESERT TITANIUM", 10), ("colour", "BURG", "BURGUNDY", 20),
+    ("colour", "BURUG", "BURGUNDY", 20), ("colour", "BURHUN", "BURGUNDY", 20),
+    ("colour", "COBLAT", "COBALT VIOLET", 20), ("colour", "COBLET", "COBALT VIOLET", 20),
+    ("colour", "COBALT", "COBALT VIOLET", 30), ("colour", "DEEEP", "DEEP BLUE", 20),
+    ("colour", "COSMIC", "COSMIC ORANGE", 20), ("colour", "GALCIER", "GLACIER", 20),
+    ("colour", "BUE", "BLUE", 90), ("colour", "BLC", "BLACK", 90),
+    # same model, different wording
+    ("model", "IPAD+A16", "IPAD A16", 20), ("model", "PENCIL+USB", "PENCIL USB-C", 20),
+    ("model", "PENCIL+TYPEC", "PENCIL USB-C", 20), ("model", "IPHONE+AIR", "IPHONE AIR", 20),
+    ("model", "PEAK+50", "PEAK 5.0", 20),
+], columns=RULE_COLUMNS)
+
+
+def merge_rules(table: pd.DataFrame | None) -> pd.DataFrame:
+    """Built-in rules + the name_rules table (a table row overrides the built-in rule
+    with the same field + contains; inactive table rows switch rules off)."""
+    if table is None or table.empty:
+        return DEFAULT_RULES.copy()
+    t = table.assign(_k=table["field"] + "|" + table["contains"].map(norm_key))
+    d = DEFAULT_RULES.assign(_k=DEFAULT_RULES["field"] + "|" + DEFAULT_RULES["contains"].map(norm_key))
+    keep_t = t.loc[t["active"].fillna(True).astype(bool)] if "active" in t else t
+    out = pd.concat([d.loc[~d["_k"].isin(t["_k"])], keep_t], ignore_index=True)
+    return out[RULE_COLUMNS].reset_index(drop=True)
+
+
+def load_rules(client: SupabaseClient) -> pd.DataFrame:
     try:
-        rows = client.select_all("name_rules", select=",".join(RULE_COLUMNS), filters=[("active", "is.true")],
+        rows = client.select_all("name_rules", select=",".join([*RULE_COLUMNS, "active"]),
                                  order="field.asc,priority.asc")
     except SupabaseError as exc:
         if exc.status == 404:
-            return None
+            log.info("no name_rules table yet: using the built-in name rules only")
+            return merge_rules(None)
         raise
-    return pd.DataFrame(rows, columns=RULE_COLUMNS) if rows else None
+    log.info("name rules", extra={"table_rows": len(rows), "built_in": len(DEFAULT_RULES)})
+    return merge_rules(pd.DataFrame(rows, columns=[*RULE_COLUMNS, "active"]) if rows else None)
 
 
 def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None,
@@ -244,6 +306,9 @@ def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None,
         "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(clean_colour),
     })
     df = apply_rules(df, rules)
+    df["model_raw"] = [brand_model(norm_key(b), m) for b, m in zip(df["brand_raw"], df["model_raw"], strict=True)]
+    if rules is not None and not rules.empty:   # model rules again, now that brand prefixes are in
+        df = apply_rules(df, rules.loc[rules["field"] == "model"])
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
     df["brand_key"] = df["brand_raw"].map(norm_key).replace("", UNKNOWN)
     df["model_key"] = df["model_raw"].map(norm_key)
@@ -301,7 +366,7 @@ def load_lines(settings: Settings, start: dt.date | None, end: dt.date,
         keep = d <= pd.Timestamp(end)
         if start:
             keep &= d >= pd.Timestamp(start)
-        return lines_from_transactions(tx.loc[keep])
+        return lines_from_transactions(tx.loc[keep], rules=merge_rules(None))
     if client is None:
         raise DataError("load_lines needs a Supabase client")
     fixes = load_fixes(client)
