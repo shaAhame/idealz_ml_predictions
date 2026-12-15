@@ -186,3 +186,25 @@ def test_spelling_suggestions_never_mix_up_numbers() -> None:
     assert "GALCIER" not in set(fixed["col"]) and fixed.loc[fixed["col"] == "GLACIER", "n"].sum() == 22
     assert fixed.loc[fixed["brand"] == "APPLE 20W ADAPTER", "n"].sum() == 33
     assert "BUE" in set(fixed["col"])                                     # not approved: unchanged
+
+
+@pytest.mark.parametrize(("raw", "clean"), [
+    ("256GB ZA/A", "256GB"), ("256GB AE/A", "256GB"), ("256GB H/A", "256GB"), ("256GB", "256GB"),
+    ("256GGB", "256GB"), ("256", "256GB"), ("1TB", "1TB"), ("2 TB", "2TB"),
+    ("12GB/256G", "12GB/256GB"), ("16/256GB", "16GB/256GB"), ("16GB/256", "16GB/256GB"),
+    ("4G/128GB", "4GB/128GB"), ("8GB/256GGB", "8GB/256GB"), ("6GB/128GB", "6GB/128GB"),
+    ("5G 12/256GB", "5G 12GB/256GB"), ("5G 6GB/128GB (EU)", "5G 6GB/128GB"), ("5G 8/256 GB", "5G 8GB/256GB"),
+    ("44M", "44MM"), ("46MM", "46MM"), ("GPS 42MM", "42MM"),
+    ("APPLE IPHONE 17 256GB - BLUE XA", "256GB"), ("APPLE IPHONE 17 PRO MAX - SILVER", ""),
+    ("WIFI", "WIFI"), ("", ""), (None, ""),
+])
+def test_clean_capacity(raw: str | None, clean: str) -> None:
+    assert brands.clean_capacity(raw) == clean
+
+
+def test_no_suggestions_for_whole_product_names_in_short_fields() -> None:
+    rows = [("2026-11-01", "MARINO", "DEVICE", "APPLE", "IPHONE 17", "", c) for c in
+            ["APPLE IPHONE 17 256GB - BLUE (XA)"] * 3 + ["APPLE IPHONE 17 256GB - BLUE(HN)"]]
+    tx = pd.DataFrame(rows, columns=["sale_date", "location", "category", "item", "model", "capacity", "colour"])
+    lines, _ = brands.lines_from_transactions(tx)
+    assert brands.suggest_fixes(lines).empty

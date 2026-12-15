@@ -271,3 +271,19 @@ def test_spelling_fixes_suggested_then_applied_once_approved(fake: FakeSupabase,
     get_settings.cache_clear()
     assert train.main(["--output-dir", str(tmp_path / "art2")]) == 0
     assert fake.name_fixes[("colour", "BLCK")]["apply"] is True
+
+
+def test_stale_unticked_suggestions_are_removed_ticked_kept(fake: FakeSupabase, tmp_path: Path,
+                                                             env: pytest.MonkeyPatch) -> None:
+    from ml import train
+
+    fake.name_fixes[("capacity", "256GBAEA")] = {"field": "capacity", "wrong_key": "256GBAEA",
+                                                 "wrong_name": "256GB AE/A", "correct_name": "256GB ZA/A",
+                                                 "apply": False}
+    fake.name_fixes[("colour", "GALCIER")] = {"field": "colour", "wrong_key": "GALCIER", "wrong_name": "GALCIER",
+                                              "correct_name": "GLACIER", "apply": True}
+    env.setenv("TARGET_METRIC", "units")
+    get_settings.cache_clear()
+    assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
+    assert ("capacity", "256GBAEA") not in fake.name_fixes        # region codes are now cleaned automatically
+    assert fake.name_fixes[("colour", "GALCIER")]["apply"] is True  # the owner's decision stays

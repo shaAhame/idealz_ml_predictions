@@ -121,6 +121,13 @@ class SupabaseClient:
     def select_all(self, table: str, **kwargs: Any) -> list[dict[str, Any]]:
         return [row for page in self.select_pages(table, **kwargs) for row in page]
 
+    def delete(self, table: str, filters: Sequence[tuple[str, str]]) -> None:
+        """DELETE rows matching PostgREST filters. Refuses to run without a filter."""
+        if not filters:
+            raise ValueError("delete() needs at least one filter")
+        self._request("DELETE", f"/rest/v1/{table}", params=list(filters),
+                      headers={"Prefer": "return=minimal"})
+
     def upsert(
         self,
         table: str,

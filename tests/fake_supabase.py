@@ -75,6 +75,8 @@ class FakeSupabase:
             return self._select([{**e, "id": i + 1} for i, e in enumerate(self.events)], params)
         if path == "/rest/v1/name_fixes" and request.method == "GET":
             return self._select(list(self.name_fixes.values()), params)
+        if path == "/rest/v1/name_fixes" and request.method == "DELETE":
+            return self._delete_name_fixes(list(request.url.params.multi_items()))
         if path == "/rest/v1/name_fixes" and request.method == "POST":
             ignore = "ignore-duplicates" in request.headers.get("prefer", "")
             for row in json.loads(request.content):
@@ -138,6 +140,13 @@ class FakeSupabase:
         return out
 
     # ------------------------------------------------------------------
+    def _delete_name_fixes(self, params: list[tuple[str, str]]) -> httpx.Response:
+        assert params, "DELETE without a filter"
+        for key, row in list(self.name_fixes.items()):
+            if all(_match(row, k, v) for k, v in params):
+                del self.name_fixes[key]
+        return httpx.Response(204)
+
     def _select(self, rows: list[dict[str, Any]], params: list[tuple[str, str]]) -> httpx.Response:
         out = rows
         limit, offset, order = None, 0, None
@@ -152,12 +161,7 @@ class FakeSupabase:
             elif k == "order":
                 order = v
             else:
-                op, val = v.split(".", 1)
-                fn = {"eq": lambda a, b: str(a) == b, "gte": lambda a, b: str(a) >= b,
-                      "lte": lambda a, b: str(a) <= b,
-                      "is": lambda a, b: a is None if b == "null" else (a is True if b == "true" else
-                                                                         a is False if b == "false" else False)}[op]
-                out = [r for r in out if fn(r.get(k), val)]
+                out = [r for r in out if _match(r, k, v)]
         if order:
             for part in reversed(order.split(",")):
                 col, direction = [*part.split("."), "asc"][:2]
@@ -167,3 +171,20 @@ class FakeSupabase:
         if cols:
             page = [{c: r.get(c) for c in cols} for r in page]
         return httpx.Response(200, json=page)
+
+
+def _match(row: dict[str, Any], col: str, expr: str) -> bool:
+    """PostgREST filter subset: eq, gte, lte, is (null/true/false), in.(a,b)."""
+    op, val = expr.split(".", 1)
+    a = row.get(col)
+    if op == "eq":
+        return str(a) == val
+    if op == "gte":
+        return str(a) >= val
+    if op == "lte":
+        return str(a) <= val
+    if op == "is":
+        return {"null": a is None, "true": a is True, "false": a is False}.get(val, False)
+    if op == "in":
+        return str(a) in val.strip("()").split(",")
+    raise AssertionError(f"filter not emulated: {col}={expr}")

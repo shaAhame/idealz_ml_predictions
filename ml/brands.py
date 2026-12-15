@@ -98,13 +98,45 @@ def apply_fixes(df: pd.DataFrame, fixes: pd.DataFrame | None) -> pd.DataFrame:
         f = fixes.loc[fixes["field"] == field]
         if f.empty:
             continue
-        clean = clean_colour if field == "colour" else _clean
+        clean = {"colour": clean_colour, "capacity": clean_capacity}.get(field, _clean)
         names = dict(zip(f["wrong_key"], f["correct_name"].map(clean), strict=True))
         hit = df[key].isin(list(names))
         if hit.any():
             df.loc[hit, raw] = df.loc[hit, key].map(names)
             df.loc[hit, key] = df.loc[hit, raw].map(norm_key)
     return df
+
+
+_RAM_STORAGE = re.compile(r"\b(\d{1,2})\s*(?:GGB|GB|G)?\s*/\s*(\d{2,4}|[12])\s*(GGB|GB|G|TB|T)?\b")
+_ONE_SIZE = re.compile(r"\b(16|32|64|128|256|512)\s*(?:GGB|GB|G)\b|\b([124])\s*(?:TB|T)\b")
+_WATCH_SIZE = re.compile(r"\b(3[89]|4[0-9])\s*M{1,2}\b")
+_BARE_SIZE = re.compile(r"^(16|32|64|128|256|512)$")
+
+
+def clean_capacity(value: Any) -> str:
+    """Storage as one tidy value: "256GB ZA/A" -> "256GB", "16/256" -> "16GB/256GB",
+    "5G 8/256 GB (EU)" -> "5G 8GB/256GB", "256GGB" -> "256GB", "44M" -> "44MM",
+    "APPLE IPHONE 17 256GB - BLUE XA" -> "256GB". Region codes do not matter for
+    ordering storage, so they are dropped. Text without a size is kept only when short."""
+    s = _clean(value)
+    if not s:
+        return ""
+    s = re.sub(r"\s+", " ", _REGION.sub(" ", s)).strip(" .-/")
+    m = _RAM_STORAGE.search(s)
+    if m:
+        unit = "TB" if (m.group(3) or "").startswith("T") or (m.group(3) is None and m.group(2) in ("1", "2")) \
+            else "GB"
+        size = f"{int(m.group(1))}GB/{int(m.group(2))}{unit}"
+    elif (m := _ONE_SIZE.search(s)) is not None:
+        size = f"{m.group(1)}GB" if m.group(1) else f"{m.group(2)}TB"
+    elif (m := _WATCH_SIZE.search(s)) is not None:
+        size = f"{m.group(1)}MM"
+    elif _BARE_SIZE.match(s):
+        return f"{s}GB"
+    else:
+        return "" if (" - " in s or len(s) > 20) else s
+    rest = s[:m.start()] + " " + s[m.end():]
+    return ("5G " if re.search(r"\b5G\b(?!\s*/)", rest) else "") + size
 
 
 def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
@@ -119,7 +151,7 @@ def lines_from_transactions(tx: pd.DataFrame, fixes: pd.DataFrame | None = None
         "category": tx["category"].map(_clean),
         "brand_raw": tx.get("item", pd.Series("", index=tx.index)).map(_clean),
         "model_raw": tx.get("model", pd.Series("", index=tx.index)).map(_clean),
-        "cap_raw": tx.get("capacity", pd.Series("", index=tx.index)).map(_clean),
+        "cap_raw": tx.get("capacity", pd.Series("", index=tx.index)).map(clean_capacity),
         "col_raw": tx.get("colour", pd.Series("", index=tx.index)).map(clean_colour),
     })
     df["brand_raw"] = df["brand_raw"].replace("", UNKNOWN)
@@ -215,10 +247,11 @@ def suggest_fixes(lines: pd.DataFrame, min_ratio: float = 0.84, limit: int = 500
             continue
         counts = sub_.groupby(key)["n"].sum()
         names = sub_.drop_duplicates(key).set_index(key)[name_col]
-        min_len = 3 if field in ("colour", "capacity") else 4
+        short = field in ("colour", "capacity")
+        min_len = 3 if short else 4
         by_digits: dict[str, list[str]] = {}
         for k in counts.index:
-            if len(k) >= min_len:
+            if len(k) >= min_len and not (short and len(str(names[k])) > 20):  # whole product names: not a fix
                 by_digits.setdefault(_digits(k), []).append(k)
         for group in by_digits.values():
             keys = sorted(group, key=len)
@@ -245,17 +278,39 @@ def suggest_fixes(lines: pd.DataFrame, min_ratio: float = 0.84, limit: int = 500
 def save_suggestions(client: SupabaseClient, suggestions: pd.DataFrame) -> int:
     """Add NEW suggestions to name_fixes; rows already there (and the owner's ticks or
     edits) are left as they are."""
-    if suggestions.empty:
-        return 0
     try:
-        client.upsert("name_fixes", suggestions.to_dict("records"), on_conflict="field,wrong_key",
-                      ignore_duplicates=True)
+        if not suggestions.empty:
+            client.upsert("name_fixes", suggestions.to_dict("records"), on_conflict="field,wrong_key",
+                          ignore_duplicates=True)
+        _remove_stale(client, suggestions)
     except SupabaseError as exc:
         if exc.status == 404:
             log.warning("name_fixes table missing: run the latest supabase/schema.sql")
             return 0
         raise
     return len(suggestions)
+
+
+def _remove_stale(client: SupabaseClient, suggestions: pd.DataFrame) -> int:
+    """Delete UNTICKED suggestions that no longer apply (the spelling is gone or is now
+    cleaned automatically). Ticked rows and the owner's edits are never touched."""
+    rows = client.select_all("name_fixes", select="field,wrong_key", filters=[("apply", "is.false")],
+                             order="field.asc,wrong_key.asc")
+    current = set(zip(suggestions.get("field", []), suggestions.get("wrong_key", []), strict=False))
+    stale: dict[str, list[str]] = {}
+    for r in rows:
+        if (r["field"], r["wrong_key"]) not in current:
+            stale.setdefault(r["field"], []).append(r["wrong_key"])
+    n = 0
+    for field, keys in stale.items():
+        for i in range(0, len(keys), 100):
+            part = keys[i:i + 100]          # keys are A-Z/0-9 only (norm_key), safe inside in.(...)
+            client.delete("name_fixes", [("field", f"eq.{field}"), ("apply", "is.false"),
+                                         ("wrong_key", f"in.({','.join(part)})")])
+            n += len(part)
+    if n:
+        log.info("removed suggestions that no longer apply", extra={"removed": n})
+    return n
 
 
 # ----------------------------------------------------------------------------
