@@ -243,34 +243,34 @@ def test_spelling_fixes_suggested_then_applied_once_approved(fake: FakeSupabase,
                                                              env: pytest.MonkeyPatch) -> None:
     from ml import predict_batch, train
 
-    for t in fake.transactions[:4000]:            # a rare misspelling of a common colour
-        if t.get("colour") == "BLACK":
-            t["colour"] = "BLCK"
+    for t in fake.transactions[:4000]:            # a rare misspelling of a common colour (one no built-in rule covers)
+        if t.get("colour") == "BLUE":
+            t["colour"] = "BLUEE"
             break
     for t in fake.transactions[:4000]:
-        if t.get("colour") == "BLACK":
-            t["colour"] = "BLCK"
+        if t.get("colour") == "BLUE":
+            t["colour"] = "BLUEE"
             break
     env.setenv("TARGET_METRIC", "units")
     get_settings.cache_clear()
     assert train.main(["--output-dir", str(tmp_path / "art")]) == 0
-    fix = fake.name_fixes.get(("colour", "BLCK"))
-    assert fix and fix["correct_name"] == "BLACK" and fix["apply"] is False
+    fix = fake.name_fixes.get(("colour", "BLUEE"))
+    assert fix and fix["correct_name"] == "BLUE" and fix["apply"] is False
 
     get_settings.cache_clear()
     assert predict_batch.main([]) == 0
     colours = {c["name"] for m in next(iter(fake.brand_forecasts.values()))["payload"]["models"] for c in m["colour"]}
     fix["apply"] = True                           # the owner ticks "apply" in Supabase
-    fix["correct_name"] = "BLACK"
+    fix["correct_name"] = "BLUE"
     get_settings.cache_clear()
     assert predict_batch.main([]) == 0
     fixed = {c["name"] for m in next(iter(fake.brand_forecasts.values()))["payload"]["models"] for c in m["colour"]}
-    assert "BLCK" not in fixed and "BLACK" in fixed
-    assert colours - {"BLCK"} <= fixed
+    assert "BLUEE" not in fixed and "BLUE" in fixed
+    assert colours - {"BLUEE"} <= fixed
     # training again keeps the owner's tick
     get_settings.cache_clear()
     assert train.main(["--output-dir", str(tmp_path / "art2")]) == 0
-    assert fake.name_fixes[("colour", "BLCK")]["apply"] is True
+    assert fake.name_fixes[("colour", "BLUEE")]["apply"] is True
 
 
 def test_stale_unticked_suggestions_are_removed_ticked_kept(fake: FakeSupabase, tmp_path: Path,
